@@ -16,6 +16,7 @@ def pick_bulb(devices, root):
     """Pick a light from the cloud device list; returns (ip, token) or None."""
     lights = [d for d in devices.values() if d.model.startswith("yeelink.light")] or list(devices.values())
     if not lights:
+        messagebox.showerror("Mi account", "Logged in, but no devices were found on this account in any region.", parent=root)
         return None
     if len(lights) == 1:
         return lights[0].ip, lights[0].token
@@ -39,15 +40,19 @@ def cloud_login(root):
 def load_config(root):
     if CONFIG.exists():
         return json.loads(CONFIG.read_text())
-    found = messagebox.askyesno("Setup", "Find the bulb by logging in to your Mi account?\n(No = enter IP and token by hand)", parent=root) and cloud_login(root)
-    if found:
-        ip, token = found
-    else:
-        ip = simpledialog.askstring("Bulb IP", "Bulb IP address:", parent=root)
-        token = simpledialog.askstring("Bulb token", "32-character token:", parent=root, show="*")
-    if not ip or not token or len(token.strip()) != 32:
-        sys.exit("Need an IP and a 32-character token.")
-    cfg = {"ip": ip.strip(), "token": token.strip()}
+    use_cloud = messagebox.askyesno("Setup", "Find the bulb by logging in to your Mi account?\n(No = enter IP and token by hand)", parent=root)
+    ip, token = (use_cloud and cloud_login(root)) or ("", "")
+    # The cloud can return the token without a local IP (bulb not reporting), so only ask for what is missing.
+    if not ip:
+        ip = simpledialog.askstring("Bulb IP", "Bulb IP address (see your router's device list):", parent=root) or ""
+    if not token:
+        token = simpledialog.askstring("Bulb token", "32-character token:", parent=root, show="*") or ""
+    ip, token = ip.strip(), token.strip()
+    if not ip:
+        sys.exit("Setup cancelled: no bulb IP.")
+    if len(token) != 32:
+        sys.exit(f"Setup cancelled: token must be 32 characters, got {len(token)}.")
+    cfg = {"ip": ip, "token": token}
     CONFIG.parent.mkdir(parents=True, exist_ok=True)
     CONFIG.write_text(json.dumps(cfg))
     os.chmod(CONFIG, 0o600)  # the token gives full control of the bulb
