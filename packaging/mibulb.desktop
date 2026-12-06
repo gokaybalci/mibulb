@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Mi Bulb
+Comment=Control a Mi / Yeelight Wi-Fi bulb
+Exec=mibulb
+Icon=mibulb
+Categories=Utility;
