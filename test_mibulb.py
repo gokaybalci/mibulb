@@ -122,6 +122,14 @@ class AppTest(unittest.TestCase):
         with mock.patch.object(QInputDialog, "getItem", side_effect=lambda *a: (a[3][1], True)):
             self.assertEqual(mibulb.pick_bulb(bulbs, None)["did"], "2")
 
+    def test_light_theme_swaps_dark_colours(self):
+        self.win.cfg["theme"] = "light"
+        mibulb.apply_theme("light")
+        self.addCleanup(mibulb.apply_theme, "dark")
+        self.assertNotIn("#17181c", app.styleSheet())
+        self.win.show_power(False)
+        self.assertIn(mibulb.LIGHT["#24262d"], self.win.power.styleSheet())
+
     def test_error_line_is_red(self):
         self.win.show_status("Bulb not reachable", error=True)
         self.assertIn("#ff6b6b", self.win.status.styleSheet())

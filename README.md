@@ -7,6 +7,7 @@ A small Linux desktop app with a system tray icon for Xiaomi Mi / Yeelight Wi-Fi
 - Power, brightness, white temperature and color sliders that show their color scale (click anywhere on a scale to jump there)
 - Presets for one-click switching, also in the tray menu (right-click a preset to delete it)
 - Minimize and close to the system tray; the tray icon turns grey when the bulb is off
+- Dark and light theme (Settings → Theme)
 - Finds your bulb by logging in to your Mi account with a QR code — no password typed into the app
 
 ## Install

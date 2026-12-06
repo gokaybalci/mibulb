@@ -3,6 +3,7 @@ import colorsys
 import fcntl
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QDialog, QDialogButtonBox, QFormLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProxyStyle,
                                QPushButton, QSlider, QStyle, QSystemTrayIcon, QVBoxLayout, QWidget)
 
@@ -22,7 +23,7 @@ from miqr import QrLogin
 CONFIG = Path.home() / ".config" / "mibulb.json"
 # PyInstaller unpacks bundled files under _MEIPASS; from source they sit next to this file.
 LOGO = str(Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "packaging" / "mibulb.svg")
-DEFAULTS = {"ip": "", "token": "", "to_tray": True, "start_hidden": False, "presets": []}
+DEFAULTS = {"ip": "", "token": "", "to_tray": True, "start_hidden": False, "theme": "dark", "presets": []}
 
 # Rough colour of white light per kelvin, only for drawing the UI.
 CT_STOPS = [(1700, (255, 138, 42)), (4000, (255, 241, 220)), (6500, (188, 212, 255))]
@@ -57,6 +58,20 @@ QMenu { background: #202228; border: 1px solid #30333b; padding: 4px; }
 QMenu::item { padding: 6px 18px; border-radius: 6px; }
 QMenu::item:selected { background: #2c2f37; }
 """
+# The light theme swaps the dark colours above one for one.
+LIGHT = {"#17181c": "#f4f5f7", "#e8e9ed": "#1d1f24", "#8b8f99": "#6b707a", "#24262d": "#ffffff", "#2c2f37": "#e4e7ec",
+         "#202228": "#eceef2", "#30333b": "#d5d8de", "#3a3d46": "#c3c7ce"}
+
+
+def tone(color, theme):
+    return LIGHT.get(color, color) if theme == "light" else color
+
+
+def apply_theme(theme):
+    css = re.sub("#[0-9a-f]{6}", lambda m: tone(m[0], theme), STYLE)
+    if theme == "light":  # a white handle needs an edge to show on the pale end of the scales
+        css += "QSlider::handle:horizontal { border-color: #b9bec7; }"
+    QApplication.instance().setStyleSheet(css)
 
 
 class JumpStyle(QProxyStyle):
@@ -214,6 +229,12 @@ class Settings(QDialog):
         find.clicked.connect(self.find)
         self.to_tray = QCheckBox("Minimize and close to the system tray", checked=cfg["to_tray"])
         self.start_hidden = QCheckBox("Start hidden in the tray", checked=cfg["start_hidden"])
+        self.theme = QComboBox()
+        self.theme.addItem("Dark", "dark")
+        self.theme.addItem("Light", "light")
+        self.theme.setCurrentIndex(self.theme.findData(cfg["theme"]))
+        theme_form = QFormLayout()
+        theme_form.addRow("Theme", self.theme)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
@@ -227,7 +248,7 @@ class Settings(QDialog):
         form.addRow("Token", self.token)
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
-        for item in (bulb_title, form, find, app_title, self.to_tray, self.start_hidden, buttons):
+        for item in (bulb_title, form, find, app_title, self.to_tray, self.start_hidden, theme_form, buttons):
             (layout.addLayout if isinstance(item, QFormLayout) else layout.addWidget)(item)
 
     def find(self):
@@ -259,7 +280,8 @@ class Settings(QDialog):
         if not ip or len(token) != 32:
             QMessageBox.warning(self, "Settings", "Enter the bulb's IP and its 32-character token, or use Find bulb.")
             return
-        self.cfg = {**self.cfg, "ip": ip, "token": token, "to_tray": self.to_tray.isChecked(), "start_hidden": self.start_hidden.isChecked()}
+        self.cfg = {**self.cfg, "ip": ip, "token": token, "to_tray": self.to_tray.isChecked(), "start_hidden": self.start_hidden.isChecked(),
+                    "theme": self.theme.currentData()}
         save_config(self.cfg)
         self.accept()
 
@@ -353,7 +375,7 @@ class Main(QWidget):
             self.show_status(f"Bulb not reachable: {e}", error=True)
 
     def show_status(self, text, error=False):
-        self.status.setStyleSheet(f"color: {'#ff6b6b' if error else '#8b8f99'};")
+        self.status.setStyleSheet(f"color: {'#ff6b6b' if error else tone('#8b8f99', self.cfg['theme'])};")
         self.status.setText(text)
 
     def refresh(self):
@@ -382,9 +404,10 @@ class Main(QWidget):
 
     def show_power(self, on):
         self.on = on
-        fill, text = (self.light.name(), "#17181c") if on else ("#24262d", "#8b8f99")
+        theme = self.cfg["theme"]
+        fill, text = (self.light.name(), "#17181c") if on else (tone("#24262d", theme), tone("#8b8f99", theme))
         self.power.setText("On" if on else "Off")
-        self.power.setStyleSheet(f"QPushButton {{ background: {fill}; color: {text}; border: 6px solid #2c2f37; border-radius: 66px; font-size: 22px; font-weight: 600; }}")
+        self.power.setStyleSheet(f"QPushButton {{ background: {fill}; color: {text}; border: 6px solid {tone('#2c2f37', theme)}; border-radius: 66px; font-size: 22px; font-weight: 600; }}")
         icon = QIcon(LOGO)
         if not on:  # grey silhouette in the tray while the bulb is off
             pm = icon.pixmap(64, 64)
@@ -496,6 +519,8 @@ class Main(QWidget):
         dlg = Settings(dict(self.cfg), self)
         if dlg.exec() == QDialog.Accepted:
             self.cfg = dlg.cfg
+            apply_theme(self.cfg["theme"])
+            self.show_power(self.on)
             self.bulb = Device(self.cfg["ip"], self.cfg["token"], timeout=2)
             self.refresh()
 
@@ -527,7 +552,6 @@ class Main(QWidget):
 def main():
     app = QApplication(sys.argv)
     app.setStyle(JumpStyle("Fusion"))
-    app.setStyleSheet(STYLE)
     app.setWindowIcon(QIcon(LOGO))
     app.setQuitOnLastWindowClosed(False)  # hiding to the tray must not quit; Main.closeEvent quits otherwise
     lock = single_instance()  # held until the app exits
@@ -536,6 +560,7 @@ def main():
         return
 
     cfg = load_config()
+    apply_theme(cfg["theme"])
     if not cfg["token"]:  # first run: settings page is the setup
         dlg = Settings(cfg)
         if dlg.exec() != QDialog.Accepted:
