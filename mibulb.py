@@ -4,18 +4,47 @@ import os
 import sys
 import tkinter as tk
 from pathlib import Path
-from tkinter import colorchooser, simpledialog
+from tkinter import colorchooser, messagebox, simpledialog
 
 from miio import Device
+from miio.cloud import CloudInterface
 
 CONFIG = Path.home() / ".config" / "mibulb.json"
+
+
+def pick_bulb(devices, root):
+    """Pick a light from the cloud device list; returns (ip, token) or None."""
+    lights = [d for d in devices.values() if d.model.startswith("yeelink.light")] or list(devices.values())
+    if not lights:
+        return None
+    if len(lights) == 1:
+        return lights[0].ip, lights[0].token
+    menu = "\n".join(f"{i}. {d.name} ({d.model}, {d.ip})" for i, d in enumerate(lights, 1))
+    n = simpledialog.askinteger("Pick bulb", menu, parent=root, minvalue=1, maxvalue=len(lights))
+    return (lights[n - 1].ip, lights[n - 1].token) if n else None
+
+
+def cloud_login(root):
+    """Fetch IP and token from the Mi account; the password is never saved."""
+    user = simpledialog.askstring("Mi account", "Mi account email, phone or ID:", parent=root)
+    password = user and simpledialog.askstring("Mi account", "Password:", parent=root, show="*")
+    if not password:
+        return None
+    try:
+        return pick_bulb(CloudInterface(user, password).get_devices(), root)
+    except Exception as e:
+        messagebox.showerror("Mi account", f"Login or device list failed:\n{e}\n\nEnter IP and token by hand instead.", parent=root)
 
 
 def load_config(root):
     if CONFIG.exists():
         return json.loads(CONFIG.read_text())
-    ip = simpledialog.askstring("Bulb IP", "Bulb IP address:", parent=root)
-    token = simpledialog.askstring("Bulb token", "32-character token:", parent=root, show="*")
+    found = messagebox.askyesno("Setup", "Find the bulb by logging in to your Mi account?\n(No = enter IP and token by hand)", parent=root) and cloud_login(root)
+    if found:
+        ip, token = found
+    else:
+        ip = simpledialog.askstring("Bulb IP", "Bulb IP address:", parent=root)
+        token = simpledialog.askstring("Bulb token", "32-character token:", parent=root, show="*")
     if not ip or not token or len(token.strip()) != 32:
         sys.exit("Need an IP and a 32-character token.")
     cfg = {"ip": ip.strip(), "token": token.strip()}
