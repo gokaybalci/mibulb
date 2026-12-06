@@ -1,6 +1,6 @@
 # Mi Bulb
 
-Desktop app (Qt) with a system tray icon for a Mi / Yeelight Wi-Fi bulb (made for the Mi Smart LED Bulb Essential, White and Color), over the local miIO protocol via python-miio. Power, brightness, white temperature and color sliders with color scales, a settings page, and minimize/close to the system tray (the tray icon turns grey when the bulb is off).
+Desktop app (Qt) with a system tray icon for a Mi / Yeelight Wi-Fi bulb (made for the Mi Smart LED Bulb Essential, White and Color), over the local miIO protocol via python-miio. Power, brightness, white temperature and color sliders with color scales, presets for one-click switching (also in the tray menu; right-click a preset to delete it), a settings page, and minimize/close to the system tray (the tray icon turns grey when the bulb is off).
 
 ## Use
 

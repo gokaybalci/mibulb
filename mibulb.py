@@ -14,7 +14,7 @@ from miio.protocol import Message
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QDialog, QDialogButtonBox, QFormLayout,
-                               QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProxyStyle,
+                               QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProxyStyle,
                                QPushButton, QSlider, QStyle, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from miqr import QrLogin
@@ -22,7 +22,7 @@ from miqr import QrLogin
 CONFIG = Path.home() / ".config" / "mibulb.json"
 # PyInstaller unpacks bundled files under _MEIPASS; from source they sit next to this file.
 LOGO = str(Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "packaging" / "mibulb.svg")
-DEFAULTS = {"ip": "", "token": "", "to_tray": True, "start_hidden": False}
+DEFAULTS = {"ip": "", "token": "", "to_tray": True, "start_hidden": False, "presets": []}
 
 # Rough colour of white light per kelvin, only for drawing the UI.
 CT_STOPS = [(1700, (255, 138, 42)), (4000, (255, 241, 220)), (6500, (188, 212, 255))]
@@ -232,7 +232,7 @@ class Settings(QDialog):
         if not ip or len(token) != 32:
             QMessageBox.warning(self, "Settings", "Enter the bulb's IP and its 32-character token, or use Find bulb.")
             return
-        self.cfg = {"ip": ip, "token": token, "to_tray": self.to_tray.isChecked(), "start_hidden": self.start_hidden.isChecked()}
+        self.cfg = {**self.cfg, "ip": ip, "token": token, "to_tray": self.to_tray.isChecked(), "start_hidden": self.start_hidden.isChecked()}
         save_config(self.cfg)
         self.accept()
 
@@ -240,7 +240,7 @@ class Settings(QDialog):
 class Main(QWidget):
     def __init__(self, cfg, tray):
         super().__init__()
-        self.cfg, self.tray, self.on, self.light = cfg, tray, False, QColor("#fff1dc")
+        self.cfg, self.tray, self.on, self.light, self.mode = cfg, tray, False, QColor("#fff1dc"), "ct"
         self.bulb = Device(cfg["ip"], cfg["token"], timeout=2)
         self.setWindowTitle("Mi Bulb")
         self.setFixedWidth(360)
@@ -263,6 +263,13 @@ class Main(QWidget):
         self.power.clicked.connect(self.toggle)
         custom = QPushButton("Custom color…")
         custom.clicked.connect(self.pick_color)
+        save = QPushButton("Save current…")
+        save.clicked.connect(self.save_preset)
+        buttons = QHBoxLayout()
+        buttons.addWidget(custom)
+        buttons.addWidget(save)
+        self.presets = QGridLayout()
+        self.presets.setSpacing(8)
         self.status = QLabel("")
         self.status.setObjectName("muted")
 
@@ -276,9 +283,12 @@ class Main(QWidget):
         self.bright = self.add_slider(layout, "Brightness", 1, 100, BRIGHT_SCALE, "Dim", "Bright", lambda v: f"{v}%", self.set_bright)
         self.ct = self.add_slider(layout, "White", 1700, 6500, TEMP_SCALE, "Warm", "Cool", lambda v: f"{v} K", self.set_ct)
         self.hue = self.add_slider(layout, "Color", 0, 359, HUE_SCALE, "", "", lambda v: f"{v}°", self.set_hue)
+        layout.addWidget(QLabel("Presets"))
+        layout.addLayout(self.presets)
         layout.addSpacing(6)
-        layout.addWidget(custom)
+        layout.addLayout(buttons)
         layout.addWidget(self.status)
+        self.show_presets()
 
     def add_slider(self, layout, name, lo, hi, scale, left, right, fmt, apply):
         value = QLabel()
@@ -329,7 +339,8 @@ class Main(QWidget):
             slider.setValue(int(value))
             slider.blockSignals(False)
         rgb = int(props[3] or 0)
-        if props[4] == "1":
+        self.mode = "rgb" if props[4] == "1" else "ct"
+        if self.mode == "rgb":
             self.light = QColor((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255)
             self.hue.blockSignals(True)
             self.hue.setValue(max(self.light.hsvHue(), 0))
@@ -366,12 +377,12 @@ class Main(QWidget):
 
     def set_ct(self, v):
         if self.send("set_ct_abx", [v, "smooth", 300]) is not None:
-            self.light = ct_color(v)
+            self.light, self.mode = ct_color(v), "ct"
             self.show_power(self.on)
 
     def set_rgb(self, rgb):
         if self.send("set_rgb", [rgb, "smooth", 300]) is not None:
-            self.light = QColor((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255)
+            self.light, self.mode = QColor((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255), "rgb"
             self.show_power(self.on)
 
     def set_hue(self, v):
@@ -381,6 +392,76 @@ class Main(QWidget):
         color = QColorDialog.getColor(self.light, self, "Bulb color")
         if color.isValid():
             self.set_rgb(color.rgb() & 0xFFFFFF)
+
+    def show_presets(self):
+        """Rebuild the preset buttons and the tray menu (which lists the presets too)."""
+        while item := self.presets.takeAt(0):
+            item.widget().hide()  # deleteLater() only runs on a later event-loop pass
+            item.widget().deleteLater()
+        for i, p in enumerate(self.cfg["presets"]):
+            color = ct_color(p["ct"]) if p["mode"] == "ct" else QColor(p["rgb"] >> 16, (p["rgb"] >> 8) & 255, p["rgb"] & 255)
+            chip = QPushButton(p["name"], toolTip=f"{p['bright']}% · right-click to delete")
+            chip.setStyleSheet(f"QPushButton {{ background: {color.name()}; color: {'#17181c' if color.lightness() > 140 else '#ffffff'}; border: none; border-radius: 10px; padding: 10px 6px; font-weight: 600; }}")
+            chip.clicked.connect(lambda _=False, p=p: self.apply_preset(p))
+            chip.setContextMenuPolicy(Qt.CustomContextMenu)
+            chip.customContextMenuRequested.connect(lambda pos, p=p, chip=chip: self.preset_menu(p, chip.mapToGlobal(pos)))
+            self.presets.addWidget(chip, i // 3, i % 3)
+        if not self.cfg["presets"]:
+            hint = QLabel("Save the current light to switch back to it in one click.", wordWrap=True)
+            hint.setObjectName("muted")
+            self.presets.addWidget(hint, 0, 0)
+        self.build_tray_menu()
+
+    def build_tray_menu(self):
+        menu = QMenu(self)
+        for p in self.cfg["presets"]:
+            menu.addAction(p["name"], lambda p=p: self.apply_preset(p))
+        if self.cfg["presets"]:
+            menu.addSeparator()
+        menu.addAction("Show / hide", self.toggle_window)
+        menu.addAction("Turn on / off", self.toggle)
+        menu.addAction("Settings…", self.open_settings)
+        menu.addSeparator()
+        menu.addAction("Quit", QApplication.quit)
+        old = self.tray.contextMenu()
+        self.tray.setContextMenu(menu)
+        if old:
+            old.deleteLater()
+
+    def save_preset(self):
+        name, ok = QInputDialog.getText(self, "Save preset", "Name for the current light:")
+        if not ok or not name.strip():
+            return
+        p = {"name": name.strip(), "mode": self.mode, "bright": self.bright.value(), "ct": self.ct.value(), "rgb": self.light.rgb() & 0xFFFFFF}
+        # A preset with the same name is replaced, keeping its place.
+        names = [q["name"] for q in self.cfg["presets"]]
+        presets = list(self.cfg["presets"])
+        if p["name"] in names:
+            presets[names.index(p["name"])] = p
+        else:
+            presets.append(p)
+        self.cfg["presets"] = presets
+        save_config(self.cfg)
+        self.show_presets()
+
+    def preset_menu(self, p, pos):
+        menu = QMenu(self)
+        delete = menu.addAction(f"Delete “{p['name']}”")
+        if menu.exec(pos) == delete:
+            self.cfg["presets"] = [q for q in self.cfg["presets"] if q is not p]
+            save_config(self.cfg)
+            self.show_presets()
+
+    def apply_preset(self, p):
+        if not self.on and self.send("set_power", ["on", "smooth", 300]) is None:
+            return  # the bulb ignores colour changes while off
+        self.on = True
+        if p["mode"] == "rgb":
+            self.set_rgb(p["rgb"])
+        else:
+            self.set_ct(p["ct"])
+        self.set_bright(p["bright"])
+        self.refresh()  # move the sliders to the preset
 
     def open_settings(self):
         dlg = Settings(dict(self.cfg), self)
@@ -430,13 +511,6 @@ def main():
 
     tray = QSystemTrayIcon(QIcon(LOGO))
     win = Main(cfg, tray)
-    menu = QMenu()
-    menu.addAction("Show / hide", win.toggle_window)
-    menu.addAction("Turn on / off", win.toggle)
-    menu.addAction("Settings…", win.open_settings)
-    menu.addSeparator()
-    menu.addAction("Quit", app.quit)
-    tray.setContextMenu(menu)
     tray.activated.connect(lambda reason: reason == QSystemTrayIcon.Trigger and win.toggle_window())
     if QSystemTrayIcon.isSystemTrayAvailable():
         tray.show()
