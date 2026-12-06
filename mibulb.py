@@ -2,45 +2,73 @@
 import json
 import os
 import sys
+import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import colorchooser, messagebox, simpledialog
 
 from miio import Device
-from miio.cloud import CloudInterface
+
+from miqr import QrLogin
 
 CONFIG = Path.home() / ".config" / "mibulb.json"
 
 
 def pick_bulb(devices, root):
     """Pick a light from the cloud device list; returns (ip, token) or None."""
-    lights = [d for d in devices.values() if d.model.startswith("yeelink.light")] or list(devices.values())
+    lights = [d for d in devices if d.get("model", "").startswith("yeelink.light")] or devices
     if not lights:
         messagebox.showerror("Mi account", "Logged in, but no devices were found on this account in any region.", parent=root)
         return None
     if len(lights) == 1:
-        return lights[0].ip, lights[0].token
-    menu = "\n".join(f"{i}. {d.name} ({d.model}, {d.ip})" for i, d in enumerate(lights, 1))
+        return lights[0].get("localip", ""), lights[0].get("token", "")
+    menu = "\n".join(f"{i}. {d.get('name')} ({d.get('model')}, {d.get('localip')})" for i, d in enumerate(lights, 1))
     n = simpledialog.askinteger("Pick bulb", menu, parent=root, minvalue=1, maxvalue=len(lights))
-    return (lights[n - 1].ip, lights[n - 1].token) if n else None
+    return (lights[n - 1].get("localip", ""), lights[n - 1].get("token", "")) if n else None
 
 
 def cloud_login(root):
-    """Fetch IP and token from the Mi account; the password is never saved."""
-    user = simpledialog.askstring("Mi account", "Mi account email, phone or ID:", parent=root)
-    password = user and simpledialog.askstring("Mi account", "Password:", parent=root, show="*")
-    if not password:
-        return None
+    """Show a Mi account QR code, wait for the Mi Home app to scan it, then fetch IP and token."""
+    login, result = QrLogin(), {}
     try:
-        return pick_bulb(CloudInterface(user, password).get_devices(), root)
+        png = login.start()
     except Exception as e:
-        messagebox.showerror("Mi account", f"Login or device list failed:\n{e}\n\nEnter IP and token by hand instead.", parent=root)
+        messagebox.showerror("Mi account", f"Could not get a login QR code:\n{e}", parent=root)
+        return None
+    win = tk.Toplevel(root)
+    win.title("Log in with Mi Home")
+    qr = tk.PhotoImage(data=png)
+    tk.Label(win, image=qr).pack(padx=16, pady=(16, 8))
+    status = tk.Label(win, text="Open Mi Home on your phone, tap the scan icon\nand scan this code, then confirm the login.")
+    status.pack(padx=16, pady=(0, 16))
+
+    def work():
+        try:
+            login.wait()
+            root.after(0, lambda: status.config(text="Logged in, looking for your bulb…"))
+            result["devices"] = login.devices()
+        except Exception as e:
+            result["error"] = e
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    while thread.is_alive() and win.winfo_exists():
+        root.update()
+        time.sleep(0.05)
+    if not win.winfo_exists():
+        return None  # window closed: fall back to manual entry
+    win.destroy()
+    if "error" in result:
+        messagebox.showerror("Mi account", f"Login or device list failed:\n{result['error']}", parent=root)
+        return None
+    return pick_bulb(result["devices"], root)
 
 
 def load_config(root):
     if CONFIG.exists():
         return json.loads(CONFIG.read_text())
-    use_cloud = messagebox.askyesno("Setup", "Find the bulb by logging in to your Mi account?\n(No = enter IP and token by hand)", parent=root)
+    use_cloud = messagebox.askyesno("Setup", "Find the bulb by scanning a QR code with the Mi Home app?\n(No = enter IP and token by hand)", parent=root)
     ip, token = (use_cloud and cloud_login(root)) or ("", "")
     # The cloud can return the token without a local IP (bulb not reporting), so only ask for what is missing.
     if not ip:
