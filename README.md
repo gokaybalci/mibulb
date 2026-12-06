@@ -2,6 +2,8 @@
 
 A small Linux desktop app with a system tray icon for Xiaomi Mi / Yeelight Wi-Fi bulbs. Made for the Mi Smart LED Bulb Essential (White and Color); other `yeelink.light.*` bulbs that speak the same miIO commands should work too.
 
+![Mi Bulb window](docs/screenshot.png)
+
 - Power, brightness, white temperature and color sliders that show their color scale (click anywhere on a scale to jump there)
 - Presets for one-click switching, also in the tray menu (right-click a preset to delete it)
 - Minimize and close to the system tray; the tray icon turns grey when the bulb is off
