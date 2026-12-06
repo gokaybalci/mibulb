@@ -31,19 +31,23 @@ def pick_bulb(devices, root):
     return lights[n - 1] if n else None
 
 
-def discover(timeout=3):
+def discover(seconds=6):
     """Broadcast a miIO hello; returns {device id: ip} for every Xiaomi device that answers."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    s.settimeout(timeout)
-    found = {}
+    s.settimeout(1)
+    found, deadline = {}, time.time() + seconds
     try:
-        for _ in range(3):
+        while time.time() < deadline:
+            # Bulbs answer unreliably (seen live), so repeat the hello every second.
             s.sendto(bytes.fromhex("21310020" + "ff" * 28), ("<broadcast>", 54321))
-        while True:
-            data, (ip, _) = s.recvfrom(1024)
-            found[str(int.from_bytes(Message.parse(data).header.value.device_id, "big"))] = ip
-    except OSError:  # socket.timeout ends the scan; no network is just an empty result
+            try:
+                while True:
+                    data, (ip, _) = s.recvfrom(1024)
+                    found[str(int.from_bytes(Message.parse(data).header.value.device_id, "big"))] = ip
+            except socket.timeout:
+                pass
+    except OSError:  # no network: empty result
         pass
     finally:
         s.close()
