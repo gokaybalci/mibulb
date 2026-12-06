@@ -69,7 +69,7 @@ def cloud_login(root):
     def work():
         try:
             login.wait()
-            root.after(0, lambda: status.config(text="Logged in, looking for your bulb…"))
+            result["logged_in"] = True  # Tk is not thread-safe: the loop below updates the label
             result["devices"] = login.devices()
         except Exception as e:
             result["error"] = e
@@ -77,6 +77,8 @@ def cloud_login(root):
     thread = threading.Thread(target=work, daemon=True)
     thread.start()
     while thread.is_alive() and win.winfo_exists():
+        if result.get("logged_in"):
+            status.config(text="Logged in, looking for your bulb…")
         root.update()
         time.sleep(0.05)
     if not win.winfo_exists():
