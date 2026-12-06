@@ -80,11 +80,17 @@ def cloud_login(root):
         root.update()
         time.sleep(0.05)
     if not win.winfo_exists():
+        print("setup: login window closed before the login finished", file=sys.stderr)
         return None  # window closed: fall back to manual entry
     win.destroy()
     if "error" in result:
+        print(f"setup: login failed: {result['error']!r}", file=sys.stderr)
         messagebox.showerror("Mi account", f"Login or device list failed:\n{result['error']}", parent=root)
         return None
+    # Setup diagnostics for the terminal; never print tokens.
+    for d in result["devices"]:
+        print(f"setup: cloud device {d.get('name')!r} model={d.get('model')} did={d.get('did')} ip={d.get('localip')!r} token={'yes' if d.get('token') else 'no'}", file=sys.stderr)
+    print(f"setup: cloud returned {len(result['devices'])} device(s)", file=sys.stderr)
     return pick_bulb(result["devices"], root)
 
 
@@ -97,6 +103,7 @@ def load_config(root):
     # The cloud can return the token without a local IP (bulb not reporting): find it on the LAN by device id.
     if not ip:
         nearby = discover()
+        print(f"setup: LAN scan found {nearby}, looking for did={did!r}", file=sys.stderr)
         ip = nearby.get(did, "")
     if not ip:
         hint = "\n".join(f"  {a} (device ID {d})" for d, a in nearby.items()) or "  none answered"
