@@ -1,6 +1,7 @@
 """Tiny desktop GUI for a Mi / Yeelight Wi-Fi bulb over the local miIO protocol."""
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -9,6 +10,7 @@ from pathlib import Path
 from tkinter import colorchooser, messagebox, simpledialog
 
 from miio import Device
+from miio.protocol import Message
 
 from miqr import QrLogin
 
@@ -16,16 +18,35 @@ CONFIG = Path.home() / ".config" / "mibulb.json"
 
 
 def pick_bulb(devices, root):
-    """Pick a light from the cloud device list; returns (ip, token) or None."""
+    """Pick a light from the cloud device list; returns its dict or None."""
     lights = [d for d in devices if d.get("model", "").startswith("yeelink.light")] or devices
     if not lights:
         messagebox.showerror("Mi account", "Logged in, but no devices were found on this account in any region.", parent=root)
         return None
     if len(lights) == 1:
-        return lights[0].get("localip", ""), lights[0].get("token", "")
+        return lights[0]
     menu = "\n".join(f"{i}. {d.get('name')} ({d.get('model')}, {d.get('localip')})" for i, d in enumerate(lights, 1))
     n = simpledialog.askinteger("Pick bulb", menu, parent=root, minvalue=1, maxvalue=len(lights))
-    return (lights[n - 1].get("localip", ""), lights[n - 1].get("token", "")) if n else None
+    return lights[n - 1] if n else None
+
+
+def discover(timeout=3):
+    """Broadcast a miIO hello; returns {device id: ip} for every Xiaomi device that answers."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.settimeout(timeout)
+    found = {}
+    try:
+        for _ in range(3):
+            s.sendto(bytes.fromhex("21310020" + "ff" * 28), ("<broadcast>", 54321))
+        while True:
+            data, (ip, _) = s.recvfrom(1024)
+            found[str(int.from_bytes(Message.parse(data).header.value.device_id, "big"))] = ip
+    except OSError:  # socket.timeout ends the scan; no network is just an empty result
+        pass
+    finally:
+        s.close()
+    return found
 
 
 def cloud_login(root):
@@ -69,10 +90,17 @@ def load_config(root):
     if CONFIG.exists():
         return json.loads(CONFIG.read_text())
     use_cloud = messagebox.askyesno("Setup", "Find the bulb by scanning a QR code with the Mi Home app?\n(No = enter IP and token by hand)", parent=root)
-    ip, token = (use_cloud and cloud_login(root)) or ("", "")
-    # The cloud can return the token without a local IP (bulb not reporting), so only ask for what is missing.
+    bulb = (use_cloud and cloud_login(root)) or {}
+    ip, token, did = bulb.get("localip", ""), bulb.get("token", ""), str(bulb.get("did", ""))
+    # The cloud can return the token without a local IP (bulb not reporting): find it on the LAN by device id.
     if not ip:
-        ip = simpledialog.askstring("Bulb IP", "Bulb IP address (see your router's device list):", parent=root) or ""
+        nearby = discover()
+        ip = nearby.get(did, "")
+    if not ip:
+        hint = "\n".join(f"  {a} (device ID {d})" for d, a in nearby.items()) or "  none answered"
+        intro = f"Your bulb's device ID is {did}.\n" if did else ""
+        ip = simpledialog.askstring("Bulb IP", f"{intro}Xiaomi devices on your network:\n{hint}\n\nBulb IP address (also in your router's device list):",
+                                    parent=root, initialvalue=next(iter(nearby.values())) if len(nearby) == 1 else "") or ""
     if not token:
         token = simpledialog.askstring("Bulb token", "32-character token:", parent=root, show="*") or ""
     ip, token = ip.strip(), token.strip()
