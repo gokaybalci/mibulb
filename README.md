@@ -1,17 +1,44 @@
 # Mi Bulb
 
-Desktop app (Qt) with a system tray icon for a Mi / Yeelight Wi-Fi bulb (made for the Mi Smart LED Bulb Essential, White and Color), over the local miIO protocol via python-miio. Power, brightness, white temperature and color sliders with color scales, presets for one-click switching (also in the tray menu; right-click a preset to delete it), a settings page, and minimize/close to the system tray (the tray icon turns grey when the bulb is off).
+A small Linux desktop app with a system tray icon for Xiaomi Mi / Yeelight Wi-Fi bulbs. Made for the Mi Smart LED Bulb Essential (White and Color); other `yeelink.light.*` bulbs that speak the same miIO commands should work too.
 
-## Use
+- Power, brightness, white temperature and color sliders that show their color scale (click anywhere on a scale to jump there)
+- Presets for one-click switching, also in the tray menu (right-click a preset to delete it)
+- Minimize and close to the system tray; the tray icon turns grey when the bulb is off
+- Finds your bulb by logging in to your Mi account with a QR code — no password typed into the app
 
-Download `MiBulb-x86_64.AppImage` from Releases, `chmod +x` it, run it. On first start the settings page opens; "Find bulb with Mi account" shows a QR code: scan it with the Mi Home app and it finds the bulb (no password, no e-mail confirmation; login code ported from Xiaomi-cloud-tokens-extractor, MIT). Or you enter the IP and 32-character token by hand (e.g. from [Xiaomi-cloud-tokens-extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor)). IP and token are saved to `~/.config/mibulb.json` (mode 600).
+## Install
+
+Download `MiBulb-x86_64.AppImage` from [Releases](../../releases), then:
+
+    chmod +x MiBulb-x86_64.AppImage
+    ./MiBulb-x86_64.AppImage
+
+On first start the settings page opens. Click **Find bulb with Mi account…** and either scan the QR code with the Mi Home app / your phone camera, or click **Open login page in browser** and log in there. The app fetches the bulb's IP and token and saves them. You can also type the IP and 32-character token by hand.
+
+## Privacy
+
+- The Mi account is used only during setup, to read your device list. The app never sees your password and does not store the login.
+- After setup, the bulb is controlled directly on your home network; nothing goes through Xiaomi's servers.
+- The bulb's IP, token and your presets are stored in `~/.config/mibulb.json`, readable only by your user. Anyone with the token can control the bulb, so don't share that file.
 
 ## Run from source
 
-    python3 -m venv .venv && .venv/bin/pip install python-miio PySide6-Essentials
+    python3 -m venv .venv
+    .venv/bin/pip install -r requirements.txt
     .venv/bin/python mibulb.py
+
+Tests (no bulb, display or network needed):
+
+    .venv/bin/python -m unittest -v
 
 ## Build the AppImage
 
+Needs [appimagetool](https://github.com/AppImage/appimagetool) on your `PATH`:
+
     .venv/bin/pip install pyinstaller
-    ./build.sh   # needs appimagetool on PATH
+    ./build.sh
+
+## Credits
+
+The Mi account QR login in `miqr.py` is ported from [Xiaomi-cloud-tokens-extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor) by Piotr Machowski (MIT License, notice included in the file). Bulb control uses [python-miio](https://github.com/rytilahti/python-miio).

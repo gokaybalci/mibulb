@@ -1,7 +1,28 @@
 """Mi account QR-code login and device list (scan with the Mi Home app; no password, no e-mail confirmation).
 
-Ported from Xiaomi-cloud-tokens-extractor by Piotr Machowski (MIT licence):
-https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor
+Ported from Xiaomi-cloud-tokens-extractor: https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor
+
+MIT License
+
+Copyright (c) 2020 Piotr Machowski
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 """
 import base64
 import hashlib
@@ -67,6 +88,7 @@ class QrLogin:
                 loc.raise_for_status()
                 self.service_token = loc.cookies["serviceToken"]
                 return
+            time.sleep(2)  # an error answer comes back at once; don't hammer the server
         raise TimeoutError("QR code expired, try again.")
 
     def _call(self, server, path, data):
@@ -82,11 +104,14 @@ class QrLogin:
             "x-xiaomi-protocal-flag-cli": "PROTOCAL-HTTP2", "MIOT-ENCRYPT-ALGORITHM": "ENCRYPT-RC4"},
             cookies={"userId": str(self.user_id), "serviceToken": self.service_token,
                      "yetAnotherServiceToken": self.service_token, "locale": "en_GB"})
-        return json.loads(_rc4(signed_nonce, base64.b64decode(r.text))) if r.status_code == 200 else None
+        if r.status_code != 200:
+            self.failures.append(f"{server} {path}: HTTP {r.status_code}")
+            return None
+        return json.loads(_rc4(signed_nonce, base64.b64decode(r.text)))
 
     def devices(self):
         """All devices (dicts with name, model, localip, token, did) on every server, own and shared homes."""
-        found = {}
+        found, self.failures = {}, []
         for server in SERVERS:
             homes = [(h["id"], self.user_id) for h in ((self._call(server, "/v2/homeroom/gethome", {
                 "fg": True, "fetch_share": True, "fetch_share_dev": True, "limit": 300, "app_ver": 7}) or {})
@@ -99,12 +124,8 @@ class QrLogin:
                     "get_split_device": True, "support_smart_home": True}) or {}
                 for d in (resp.get("result") or {}).get("device_info") or []:
                     found.setdefault(d["did"], d)
+        # Some regions may fail; only an empty result with failures means the account could not be read.
+        if not found and self.failures:
+            raise RuntimeError("Xiaomi did not return the device list: " + "; ".join(self.failures[:3]))
         return list(found.values())
 
-
-if __name__ == "__main__":
-    # Self-check against known RC4 output: decrypt(encrypt(x)) == x and the 1024-byte drop is applied.
-    key = base64.b64encode(b"k" * 32).decode()
-    assert _rc4(key, _rc4(key, b"hello")) == b"hello"
-    assert _rc4(key, b"\0" * 4) != Cipher(ARC4(b"k" * 32), mode=None).encryptor().update(b"\0" * 4)
-    print("ok")

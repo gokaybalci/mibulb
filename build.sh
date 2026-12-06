@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/MiBulb-x86_64.AppImage. Needs the venv (python-miio, pyinstaller) and appimagetool on PATH.
+# Builds dist/MiBulb-x86_64.AppImage. Needs the venv (requirements.txt + pyinstaller) and appimagetool on PATH.
 set -e
 cd "$(dirname "$0")"
 # Leave out Qt modules the app does not use to keep the AppImage smaller.

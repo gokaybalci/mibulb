@@ -1,5 +1,6 @@
 """Desktop app for a Mi / Yeelight Wi-Fi bulb over the local miIO protocol."""
 import colorsys
+import fcntl
 import json
 import os
 import socket
@@ -42,7 +43,6 @@ QWidget { background: #17181c; color: #e8e9ed; font-size: 14px; }
 QLabel#title { font-size: 20px; font-weight: 600; }
 QLabel#muted { color: #8b8f99; }
 QLabel#scale { color: #8b8f99; font-size: 11px; }
-QLabel#error { color: #ff6b6b; }
 QPushButton { background: #24262d; border: 1px solid #30333b; border-radius: 10px; padding: 8px 14px; }
 QPushButton:hover { background: #2c2f37; }
 QPushButton:pressed { background: #202228; }
@@ -77,6 +77,10 @@ def ct_color(kelvin):
     return QColor(*CT_STOPS[-1][1])
 
 
+def rgb_color(rgb):
+    return QColor((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255)
+
+
 def hue_rgb(hue):
     r, g, b = colorsys.hsv_to_rgb(hue / 360, 1, 1)
     return (round(r * 255) << 16) | (round(g * 255) << 8) | round(b * 255)
@@ -88,8 +92,23 @@ def load_config():
 
 def save_config(cfg):
     CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG.write_text(json.dumps(cfg))
-    os.chmod(CONFIG, 0o600)  # the token gives full control of the bulb
+    tmp = CONFIG.with_suffix(".tmp")
+    # Private from the start (the token gives full control of the bulb), and swapped in whole so a crash never leaves half a file.
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(cfg, f)
+    os.replace(tmp, CONFIG)
+
+
+def single_instance():
+    """Returns a lock held for the app's lifetime, or None if another copy is running (two copies would overwrite each other's config)."""
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    lock = open(CONFIG.with_suffix(".lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
 
 
 def discover(seconds=6):
@@ -123,7 +142,7 @@ def pick_bulb(devices, parent):
         return None
     if len(lights) == 1:
         return lights[0]
-    names = [f"{d.get('name')} ({d.get('model')}, {d.get('localip')})" for d in lights]
+    names = [f"{d.get('name')} ({d.get('model')}, {d.get('localip') or 'no IP'}, ID {d.get('did')})" for d in lights]
     name, ok = QInputDialog.getItem(parent, "Pick bulb", "Which device?", names, 0, False)
     return lights[names.index(name)] if ok else None
 
@@ -215,11 +234,17 @@ class Settings(QDialog):
             return
         ip, did = bulb.get("localip") or "", str(bulb.get("did", ""))
         if not ip:  # the cloud can have the token but no local IP: look for the device id on the LAN
+            result = {}
+            scan = threading.Thread(target=lambda: result.update(nearby=discover()), daemon=True)
+            scan.start()
+            self.setEnabled(False)
             QApplication.setOverrideCursor(Qt.WaitCursor)
-            try:
-                nearby = discover()
-            finally:
-                QApplication.restoreOverrideCursor()
+            while scan.is_alive():  # keep the window painting during the 6 s scan
+                QApplication.processEvents()
+                time.sleep(0.05)
+            QApplication.restoreOverrideCursor()
+            self.setEnabled(True)
+            nearby = result["nearby"]
             print(f"setup: LAN scan found {nearby}, looking for did={did!r}", file=sys.stderr)
             ip = nearby.get(did, "")
         if not ip:
@@ -326,22 +351,24 @@ class Main(QWidget):
             self.show_status(f"Bulb not reachable: {e}", error=True)
 
     def show_status(self, text, error=False):
-        self.status.setObjectName("error" if error else "muted")
-        self.status.setStyleSheet("")  # re-apply the style for the new object name
+        self.status.setStyleSheet(f"color: {'#ff6b6b' if error else '#8b8f99'};")
         self.status.setText(text)
 
     def refresh(self):
-        props = self.send("get_prop", ["power", "bright", "ct", "rgb", "color_mode"])
+        props = self.send("get_prop", ["power", "bright", "ct", "rgb", "color_mode", "hue", "sat"])
         if not props:
             return
         for slider, value in ((self.bright, props[1]), (self.ct, props[2])):
             slider.blockSignals(True)  # showing the bulb's state must not send it back
             slider.setValue(int(value))
             slider.blockSignals(False)
-        rgb = int(props[3] or 0)
-        self.mode = "rgb" if props[4] == "1" else "ct"
+        # color_mode: 1 = RGB, 2 = white (ct), 3 = HSV; the app treats HSV as a colour like RGB.
+        self.mode = "rgb" if props[4] in ("1", "3") else "ct"
+        if props[4] == "3":
+            self.light = QColor.fromHsv(int(props[5]), int(props[6]) * 255 // 100, 255)
+        elif props[4] == "1":
+            self.light = rgb_color(int(props[3] or 0))
         if self.mode == "rgb":
-            self.light = QColor((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255)
             self.hue.blockSignals(True)
             self.hue.setValue(max(self.light.hsvHue(), 0))
             self.hue.blockSignals(False)
@@ -382,7 +409,7 @@ class Main(QWidget):
 
     def set_rgb(self, rgb):
         if self.send("set_rgb", [rgb, "smooth", 300]) is not None:
-            self.light, self.mode = QColor((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255), "rgb"
+            self.light, self.mode = rgb_color(rgb), "rgb"
             self.show_power(self.on)
 
     def set_hue(self, v):
@@ -399,7 +426,7 @@ class Main(QWidget):
             item.widget().hide()  # deleteLater() only runs on a later event-loop pass
             item.widget().deleteLater()
         for i, p in enumerate(self.cfg["presets"]):
-            color = ct_color(p["ct"]) if p["mode"] == "ct" else QColor(p["rgb"] >> 16, (p["rgb"] >> 8) & 255, p["rgb"] & 255)
+            color = ct_color(p["ct"]) if p["mode"] == "ct" else rgb_color(p["rgb"])
             chip = QPushButton(p["name"], toolTip=f"{p['bright']}% · right-click to delete")
             chip.setStyleSheet(f"QPushButton {{ background: {color.name()}; color: {'#17181c' if color.lightness() > 140 else '#ffffff'}; border: none; border-radius: 10px; padding: 10px 6px; font-weight: 600; }}")
             chip.clicked.connect(lambda _=False, p=p: self.apply_preset(p))
@@ -501,6 +528,10 @@ def main():
     app.setStyleSheet(STYLE)
     app.setWindowIcon(QIcon(LOGO))
     app.setQuitOnLastWindowClosed(False)  # hiding to the tray must not quit; Main.closeEvent quits otherwise
+    lock = single_instance()  # held until the app exits
+    if not lock:
+        QMessageBox.information(None, "Mi Bulb", "Mi Bulb is already running. Open it from the system tray.")
+        return
 
     cfg = load_config()
     if not cfg["token"]:  # first run: settings page is the setup
@@ -521,6 +552,4 @@ def main():
 
 
 if __name__ == "__main__":
-    assert hue_rgb(0) == 0xFF0000 and hue_rgb(120) == 0x00FF00
-    assert ct_color(1700).name() == "#ff8a2a" and ct_color(6500).name() == "#bcd4ff"
     main()
