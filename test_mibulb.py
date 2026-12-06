@@ -1,5 +1,6 @@
 """Run: .venv/bin/python -m unittest -v   (no bulb, display or network needed)."""
 import base64
+import hashlib
 import os
 import stat
 import tempfile
@@ -16,6 +17,7 @@ from PySide6.QtGui import QIcon  # noqa: E402
 from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QSystemTrayIcon  # noqa: E402
 
 import mibulb  # noqa: E402
+import miio_lite  # noqa: E402
 import miqr  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -154,6 +156,29 @@ class QrLoginTest(unittest.TestCase):
         login.session = mock.Mock(**{"post.return_value": mock.Mock(status_code=401)})
         with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
             login.devices()
+
+
+class MiioTest(unittest.TestCase):
+    token = bytes(range(16))
+
+    def test_encrypt_round_trip(self):
+        plain = b'{"id": 1, "method": "get_prop", "params": ["power"]}'
+        data = miio_lite.encrypt(self.token, plain)
+        self.assertEqual(len(data) % 16, 0)
+        self.assertNotIn(b"get_prop", data)
+        self.assertEqual(miio_lite.decrypt(self.token, data), plain)
+
+    def test_checksum_of_hand_built_packet(self):
+        payload = b"\xaa" * 16
+        head = bytes.fromhex("2131" "0030" "00000000" "0badcafe" "00001234")
+        packet = miio_lite.pack(self.token, 0x0BADCAFE, 0x1234, payload)
+        self.assertEqual(packet, head + hashlib.md5(head + self.token + payload).digest() + payload)
+
+    def test_hello_reply_parsing(self):
+        reply = bytes.fromhex("21310020" "00000000" "1234abcd" "5f5e1000") + b"\xff" * 16
+        self.assertEqual(miio_lite.parse_header(reply), (0x1234ABCD, 0x5F5E1000))
+        with self.assertRaises(ValueError):
+            miio_lite.parse_header(b"HTTP/1.1 200 OK" + bytes(32))
 
 
 if __name__ == "__main__":

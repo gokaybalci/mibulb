@@ -1,4 +1,3 @@
-python-miio==0.5.12
 PySide6-Essentials==6.12.1
 # ARC4 moved to cryptography.hazmat.decrepit in 43
 cryptography>=43

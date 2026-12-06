@@ -10,14 +10,13 @@ import time
 import webbrowser
 from pathlib import Path
 
-from miio import Device
-from miio.protocol import Message
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QDialog, QDialogButtonBox, QFormLayout,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProxyStyle,
                                QPushButton, QSlider, QStyle, QSystemTrayIcon, QVBoxLayout, QWidget)
 
+from miio_lite import HELLO, Device, parse_header
 from miqr import QrLogin
 
 CONFIG = Path.home() / ".config" / "mibulb.json"
@@ -120,11 +119,14 @@ def discover(seconds=6):
     try:
         while time.time() < deadline:
             # Bulbs answer unreliably (seen live), so repeat the hello every second.
-            s.sendto(bytes.fromhex("21310020" + "ff" * 28), ("<broadcast>", 54321))
+            s.sendto(HELLO, ("<broadcast>", 54321))
             try:
                 while True:
                     data, (ip, _) = s.recvfrom(1024)
-                    found[str(int.from_bytes(Message.parse(data).header.value.device_id, "big"))] = ip
+                    try:
+                        found[str(parse_header(data)[0])] = ip
+                    except ValueError:  # not a miIO reply
+                        pass
             except socket.timeout:
                 pass
     except OSError:  # no network: empty result

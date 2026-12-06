@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 # Leave out Qt modules the app does not use to keep the AppImage smaller.
-.venv/bin/pyinstaller --onefile --windowed --name mibulb --collect-submodules miio \
+.venv/bin/pyinstaller --onefile --windowed --name mibulb \
   --add-data "$PWD/packaging/mibulb.svg:packaging" --exclude-module tkinter \
   --exclude-module PySide6.QtNetwork --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick \
   --exclude-module PySide6.QtOpenGL --exclude-module PySide6.QtPdf --exclude-module PySide6.QtDBus \

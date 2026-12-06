@@ -41,8 +41,8 @@ Needs [appimagetool](https://github.com/AppImage/appimagetool) on your `PATH`:
 
 ## Credits
 
-The Mi account QR login in `miqr.py` is ported from [Xiaomi-cloud-tokens-extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor) by Piotr Machowski (MIT License, notice included in the file). Bulb control uses [python-miio](https://github.com/rytilahti/python-miio).
+The Mi account QR login in `miqr.py` is ported from [Xiaomi-cloud-tokens-extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor) by Piotr Machowski (MIT License, notice included in the file). Bulb control speaks the miIO protocol directly (`miio_lite.py`), written from the protocol description.
 
 ## License
 
-[0BSD](LICENSE): use, change and share it for any purpose, no attribution needed. Exception: the login code in `miqr.py`, ported from Xiaomi-cloud-tokens-extractor, stays under the MIT License (notice kept in that file). The AppImage bundles third-party libraries under their own licenses. Because one of them, python-miio, is GPLv3, the AppImage as a whole is distributed under the [GPLv3](https://www.gnu.org/licenses/gpl-3.0.html); its complete source is this repository plus the exact package versions in `requirements.txt`. Qt / PySide6 is used under the LGPLv3 as separate shared libraries.
+[0BSD](LICENSE): use, change and share it for any purpose, no attribution needed. Exception: the login code in `miqr.py`, ported from Xiaomi-cloud-tokens-extractor, stays under the MIT License (notice kept in that file). The AppImage bundles third-party libraries under their own licenses. Qt / PySide6 is used under the LGPLv3 as separate shared libraries.
