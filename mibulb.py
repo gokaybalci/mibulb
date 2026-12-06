@@ -1,34 +1,95 @@
-"""Tiny desktop GUI for a Mi / Yeelight Wi-Fi bulb over the local miIO protocol."""
+"""Desktop app for a Mi / Yeelight Wi-Fi bulb over the local miIO protocol."""
+import colorsys
 import json
 import os
 import socket
 import sys
 import threading
 import time
-import tkinter as tk
 import webbrowser
 from pathlib import Path
-from tkinter import colorchooser, messagebox, simpledialog
 
 from miio import Device
 from miio.protocol import Message
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QDialog, QDialogButtonBox, QFormLayout,
+                               QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProxyStyle,
+                               QPushButton, QSlider, QStyle, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from miqr import QrLogin
 
 CONFIG = Path.home() / ".config" / "mibulb.json"
+# PyInstaller unpacks bundled files under _MEIPASS; from source they sit next to this file.
+LOGO = str(Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "packaging" / "mibulb.svg")
+DEFAULTS = {"ip": "", "token": "", "to_tray": True, "start_hidden": False}
+
+# Rough colour of white light per kelvin, only for drawing the UI.
+CT_STOPS = [(1700, (255, 138, 42)), (4000, (255, 241, 220)), (6500, (188, 212, 255))]
 
 
-def pick_bulb(devices, root):
-    """Pick a light from the cloud device list; returns its dict or None."""
-    lights = [d for d in devices if d.get("model", "").startswith("yeelink.light")] or devices
-    if not lights:
-        messagebox.showerror("Mi account", "Logged in, but no devices were found on this account in any region.", parent=root)
-        return None
-    if len(lights) == 1:
-        return lights[0]
-    menu = "\n".join(f"{i}. {d.get('name')} ({d.get('model')}, {d.get('localip')})" for i, d in enumerate(lights, 1))
-    n = simpledialog.askinteger("Pick bulb", menu, parent=root, minvalue=1, maxvalue=len(lights))
-    return lights[n - 1] if n else None
+def gradient(colors):
+    stops = ", ".join(f"stop:{i / (len(colors) - 1):.3f} {c}" for i, c in enumerate(colors))
+    return f"qlineargradient(x1:0, y1:0, x2:1, y2:0, {stops})"
+
+
+BRIGHT_SCALE = gradient(["#2a2a2e", "#fff3d6"])
+TEMP_SCALE = gradient(["#%02x%02x%02x" % c for _, c in CT_STOPS])
+HUE_SCALE = gradient(["#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff", "#ff0000"])
+
+STYLE = """
+QWidget { background: #17181c; color: #e8e9ed; font-size: 14px; }
+QLabel#title { font-size: 20px; font-weight: 600; }
+QLabel#muted { color: #8b8f99; }
+QLabel#scale { color: #8b8f99; font-size: 11px; }
+QLabel#error { color: #ff6b6b; }
+QPushButton { background: #24262d; border: 1px solid #30333b; border-radius: 10px; padding: 8px 14px; }
+QPushButton:hover { background: #2c2f37; }
+QPushButton:pressed { background: #202228; }
+QLineEdit { background: #202228; border: 1px solid #30333b; border-radius: 8px; padding: 7px 10px; }
+QLineEdit:focus { border-color: #ff6f91; }
+QSlider { min-height: 26px; }
+QSlider::groove:horizontal { height: 12px; border-radius: 6px; }
+QSlider::handle:horizontal { width: 22px; margin: -5px 0; border-radius: 11px; background: #ffffff; border: 3px solid #17181c; }
+QCheckBox { spacing: 10px; }
+QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid #3a3d46; background: #202228; }
+QCheckBox::indicator:checked { background: #ff6f91; border-color: #ff6f91; }
+QMenu { background: #202228; border: 1px solid #30333b; padding: 4px; }
+QMenu::item { padding: 6px 18px; border-radius: 6px; }
+QMenu::item:selected { background: #2c2f37; }
+"""
+
+
+class JumpStyle(QProxyStyle):
+    """A click on a slider's colour scale jumps straight to that value."""
+
+    def styleHint(self, hint, *args):
+        if hint == QStyle.SH_Slider_AbsoluteSetButtons:
+            return Qt.LeftButton.value
+        return super().styleHint(hint, *args)
+
+
+def ct_color(kelvin):
+    for (k0, c0), (k1, c1) in zip(CT_STOPS, CT_STOPS[1:]):
+        if kelvin <= k1:
+            t = max(0.0, (kelvin - k0) / (k1 - k0))
+            return QColor(*(round(a + (b - a) * t) for a, b in zip(c0, c1)))
+    return QColor(*CT_STOPS[-1][1])
+
+
+def hue_rgb(hue):
+    r, g, b = colorsys.hsv_to_rgb(hue / 360, 1, 1)
+    return (round(r * 255) << 16) | (round(g * 255) << 8) | round(b * 255)
+
+
+def load_config():
+    return {**DEFAULTS, **(json.loads(CONFIG.read_text()) if CONFIG.exists() else {})}
+
+
+def save_config(cfg):
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(json.dumps(cfg))
+    os.chmod(CONFIG, 0o600)  # the token gives full control of the bulb
 
 
 def discover(seconds=6):
@@ -54,146 +115,338 @@ def discover(seconds=6):
     return found
 
 
-def cloud_login(root):
-    """Show a Mi account QR code, wait for the Mi Home app to scan it, then fetch IP and token."""
+def pick_bulb(devices, parent):
+    """Pick a light from the cloud device list; returns its dict or None."""
+    lights = [d for d in devices if d.get("model", "").startswith("yeelink.light")] or devices
+    if not lights:
+        QMessageBox.warning(parent, "Mi account", "Logged in, but no devices were found on this account in any region.")
+        return None
+    if len(lights) == 1:
+        return lights[0]
+    names = [f"{d.get('name')} ({d.get('model')}, {d.get('localip')})" for d in lights]
+    name, ok = QInputDialog.getItem(parent, "Pick bulb", "Which device?", names, 0, False)
+    return lights[names.index(name)] if ok else None
+
+
+def cloud_login(parent):
+    """Show a Mi account QR code, wait for the login, then return the chosen device dict (or None)."""
     login, result = QrLogin(), {}
     try:
         png = login.start()
     except Exception as e:
-        messagebox.showerror("Mi account", f"Could not get a login QR code:\n{e}", parent=root)
+        QMessageBox.critical(parent, "Mi account", f"Could not get a login QR code:\n{e}")
         return None
-    win = tk.Toplevel(root)
-    win.title("Log in with Mi Home")
-    qr = tk.PhotoImage(data=png)
-    tk.Label(win, image=qr).pack(padx=16, pady=(16, 8))
-    status = tk.Label(win, text="Scan this code with Mi Home or your phone camera\nand log in, or log in on this PC:")
-    status.pack(padx=16)
-    tk.Button(win, text="Open login page in browser", command=lambda: webbrowser.open(login.login_url)).pack(pady=(8, 16))
+    dlg = QDialog(parent)
+    dlg.setWindowTitle("Log in with Mi Home")
+    qr = QLabel(alignment=Qt.AlignCenter)
+    pixmap = QPixmap()
+    pixmap.loadFromData(png)
+    qr.setPixmap(pixmap)
+    status = QLabel("Scan with Mi Home or your phone camera and log in,\nor log in on this PC.", alignment=Qt.AlignCenter)
+    status.setObjectName("muted")
+    browser = QPushButton("Open login page in browser")
+    browser.clicked.connect(lambda: webbrowser.open(login.login_url))
+    layout = QVBoxLayout(dlg)
+    for w in (qr, status, browser):
+        layout.addWidget(w)
 
     def work():
         try:
             login.wait()
-            result["logged_in"] = True  # Tk is not thread-safe: the loop below updates the label
+            result["logged_in"] = True  # Qt widgets are not thread-safe: poll() updates the label
             result["devices"] = login.devices()
         except Exception as e:
             result["error"] = e
 
-    thread = threading.Thread(target=work, daemon=True)
-    thread.start()
-    while thread.is_alive() and win.winfo_exists():
+    def poll():
         if result.get("logged_in"):
-            status.config(text="Logged in, looking for your bulb…")
-        root.update()
-        time.sleep(0.05)
-    if not win.winfo_exists():
+            status.setText("Logged in, looking for your bulb…")
+        if "devices" in result or "error" in result:
+            dlg.accept()
+
+    threading.Thread(target=work, daemon=True).start()
+    timer = QTimer(dlg, interval=100)
+    timer.timeout.connect(poll)
+    timer.start()
+    if dlg.exec() != QDialog.Accepted:
         print("setup: login window closed before the login finished", file=sys.stderr)
-        return None  # window closed: fall back to manual entry
-    win.destroy()
+        return None
     if "error" in result:
         print(f"setup: login failed: {result['error']!r}", file=sys.stderr)
-        messagebox.showerror("Mi account", f"Login or device list failed:\n{result['error']}", parent=root)
+        QMessageBox.critical(parent, "Mi account", f"Login or device list failed:\n{result['error']}")
         return None
     # Setup diagnostics for the terminal; never print tokens.
     for d in result["devices"]:
         print(f"setup: cloud device {d.get('name')!r} model={d.get('model')} did={d.get('did')} ip={d.get('localip')!r} token={'yes' if d.get('token') else 'no'}", file=sys.stderr)
-    print(f"setup: cloud returned {len(result['devices'])} device(s)", file=sys.stderr)
-    return pick_bulb(result["devices"], root)
+    return pick_bulb(result["devices"], parent)
 
 
-def load_config(root):
-    if CONFIG.exists():
-        return json.loads(CONFIG.read_text())
-    use_cloud = messagebox.askyesno("Setup", "Find the bulb by scanning a QR code with the Mi Home app?\n(No = enter IP and token by hand)", parent=root)
-    bulb = (use_cloud and cloud_login(root)) or {}
-    ip, token, did = bulb.get("localip", ""), bulb.get("token", ""), str(bulb.get("did", ""))
-    # The cloud can return the token without a local IP (bulb not reporting): find it on the LAN by device id.
-    if not ip:
-        nearby = discover()
-        print(f"setup: LAN scan found {nearby}, looking for did={did!r}", file=sys.stderr)
-        ip = nearby.get(did, "")
-    if not ip:
-        hint = "\n".join(f"  {a} (device ID {d})" for d, a in nearby.items()) or "  none answered"
-        intro = f"Your bulb's device ID is {did}.\n" if did else ""
-        ip = simpledialog.askstring("Bulb IP", f"{intro}Xiaomi devices on your network:\n{hint}\n\nBulb IP address (also in your router's device list):",
-                                    parent=root, initialvalue=next(iter(nearby.values())) if len(nearby) == 1 else "") or ""
-    if not token:
-        token = simpledialog.askstring("Bulb token", "32-character token:", parent=root, show="*") or ""
-    ip, token = ip.strip(), token.strip()
-    if not ip:
-        sys.exit("Setup cancelled: no bulb IP.")
-    if len(token) != 32:
-        sys.exit(f"Setup cancelled: token must be 32 characters, got {len(token)}.")
-    cfg = {"ip": ip, "token": token}
-    CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG.write_text(json.dumps(cfg))
-    os.chmod(CONFIG, 0o600)  # the token gives full control of the bulb
-    return cfg
+class Settings(QDialog):
+    def __init__(self, cfg, parent=None):
+        super().__init__(parent)
+        self.cfg = cfg
+        self.setWindowTitle("Mi Bulb settings")
+        self.setMinimumWidth(400)
+        self.ip = QLineEdit(cfg["ip"], placeholderText="192.168.1.x")
+        self.token = QLineEdit(cfg["token"], placeholderText="32 characters", echoMode=QLineEdit.Password)
+        find = QPushButton("Find bulb with Mi account…")
+        find.clicked.connect(self.find)
+        self.to_tray = QCheckBox("Minimize and close to the system tray", checked=cfg["to_tray"])
+        self.start_hidden = QCheckBox("Start hidden in the tray", checked=cfg["start_hidden"])
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.save)
+        buttons.rejected.connect(self.reject)
+
+        bulb_title = QLabel("Bulb")
+        bulb_title.setObjectName("title")
+        app_title = QLabel("App")
+        app_title.setObjectName("title")
+        form = QFormLayout()
+        form.addRow("IP address", self.ip)
+        form.addRow("Token", self.token)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        for item in (bulb_title, form, find, app_title, self.to_tray, self.start_hidden, buttons):
+            (layout.addLayout if isinstance(item, QFormLayout) else layout.addWidget)(item)
+
+    def find(self):
+        bulb = cloud_login(self)
+        if not bulb:
+            return
+        ip, did = bulb.get("localip") or "", str(bulb.get("did", ""))
+        if not ip:  # the cloud can have the token but no local IP: look for the device id on the LAN
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                nearby = discover()
+            finally:
+                QApplication.restoreOverrideCursor()
+            print(f"setup: LAN scan found {nearby}, looking for did={did!r}", file=sys.stderr)
+            ip = nearby.get(did, "")
+        if not ip:
+            QMessageBox.information(self, "Bulb IP", f"Got the token, but the bulb (device ID {did}) did not answer on your network.\nEnter its IP from your router's device list.")
+        self.ip.setText(ip)
+        self.token.setText(bulb.get("token", ""))
+
+    def save(self):
+        ip, token = self.ip.text().strip(), self.token.text().strip()
+        if not ip or len(token) != 32:
+            QMessageBox.warning(self, "Settings", "Enter the bulb's IP and its 32-character token, or use Find bulb.")
+            return
+        self.cfg = {"ip": ip, "token": token, "to_tray": self.to_tray.isChecked(), "start_hidden": self.start_hidden.isChecked()}
+        save_config(self.cfg)
+        self.accept()
 
 
-def rgb_int(hex_color):
-    return int(hex_color.lstrip("#"), 16)
+class Main(QWidget):
+    def __init__(self, cfg, tray):
+        super().__init__()
+        self.cfg, self.tray, self.on, self.light = cfg, tray, False, QColor("#fff1dc")
+        self.bulb = Device(cfg["ip"], cfg["token"], timeout=2)
+        self.setWindowTitle("Mi Bulb")
+        self.setFixedWidth(360)
 
+        logo = QLabel()
+        logo.setPixmap(QIcon(LOGO).pixmap(28, 28))
+        title = QLabel("Mi Bulb")
+        title.setObjectName("title")
+        settings = QPushButton("Settings")
+        settings.clicked.connect(self.open_settings)
+        head = QHBoxLayout()
+        head.addWidget(logo)
+        head.addWidget(title)
+        head.addStretch()
+        head.addWidget(settings)
 
-class App:
-    def __init__(self, root, bulb):
-        self.root, self.bulb = root, bulb
-        root.title("Mi Bulb")
-        self.power_btn = tk.Button(root, text="Power", width=20, command=self.toggle)
-        self.power_btn.pack(padx=16, pady=(16, 8))
-        self.bright = self.slider("Brightness %", 1, 100, lambda v: self.send("set_bright", [int(v), "smooth", 300]))
-        self.ct = self.slider("Warm ↔ Cool (K)", 1700, 6500, lambda v: self.send("set_ct_abx", [int(v), "smooth", 300]))
-        tk.Button(root, text="Pick color…", width=20, command=self.pick_color).pack(pady=8)
-        self.status = tk.Label(root, text="", fg="gray")
-        self.status.pack(padx=16, pady=(0, 16))
-        self.on = False
-        self.refresh()
+        self.power = QPushButton()
+        self.power.setFixedSize(132, 132)
+        self.power.setCursor(Qt.PointingHandCursor)
+        self.power.clicked.connect(self.toggle)
+        custom = QPushButton("Custom color…")
+        custom.clicked.connect(self.pick_color)
+        self.status = QLabel("")
+        self.status.setObjectName("muted")
 
-    def slider(self, label, lo, hi, apply):
-        scale = tk.Scale(self.root, label=label, from_=lo, to=hi, orient="horizontal", length=260)
-        # Send on release, not on every drag step, and never when refresh() sets the value.
-        for event in ("<ButtonRelease-1>", "<KeyRelease>"):
-            scale.bind(event, lambda e: apply(scale.get()))
-        scale.pack(padx=16)
-        return scale
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(6)
+        layout.addLayout(head)
+        layout.addSpacing(12)
+        layout.addWidget(self.power, alignment=Qt.AlignCenter)
+        layout.addSpacing(12)
+        self.bright = self.add_slider(layout, "Brightness", 1, 100, BRIGHT_SCALE, "Dim", "Bright", lambda v: f"{v}%", self.set_bright)
+        self.ct = self.add_slider(layout, "White", 1700, 6500, TEMP_SCALE, "Warm", "Cool", lambda v: f"{v} K", self.set_ct)
+        self.hue = self.add_slider(layout, "Color", 0, 359, HUE_SCALE, "", "", lambda v: f"{v}°", self.set_hue)
+        layout.addSpacing(6)
+        layout.addWidget(custom)
+        layout.addWidget(self.status)
+
+    def add_slider(self, layout, name, lo, hi, scale, left, right, fmt, apply):
+        value = QLabel()
+        value.setObjectName("muted")
+        top = QHBoxLayout()
+        top.addWidget(QLabel(name))
+        top.addStretch()
+        top.addWidget(value)
+        slider = QSlider(Qt.Horizontal, minimum=lo, maximum=hi)
+        slider.setStyleSheet(f"QSlider::groove:horizontal {{ background: {scale}; }}")
+        slider.setTracking(False)  # send once on release, not on every drag step
+        slider.valueChanged.connect(apply)
+        for signal in (slider.valueChanged, slider.sliderMoved):
+            signal.connect(lambda v: value.setText(fmt(v)))
+        ends = QHBoxLayout()
+        for text in (left, right):
+            label = QLabel(text)
+            label.setObjectName("scale")
+            ends.addWidget(label)
+            ends.addStretch() if text == left else None
+        layout.addLayout(top)
+        layout.addWidget(slider)
+        if left or right:
+            layout.addLayout(ends)
+        layout.addSpacing(8)
+        return slider
 
     def send(self, cmd, params):
-        # shortcut: calls block the window for up to the 3 s timeout if the bulb is offline; move to a thread if that annoys.
+        # shortcut: calls block the window for up to ~4 s (2 s timeout, 1 retry) if the bulb is offline; move to a thread if that annoys.
         try:
-            result = self.bulb.send(cmd, params)
-            self.status.config(text="OK", fg="gray")
+            result = self.bulb.send(cmd, params, retry_count=1)
+            self.show_status("")
             return result
         except Exception as e:
-            self.status.config(text=f"Error: {e}", fg="red")
+            self.show_status(f"Bulb not reachable: {e}", error=True)
+
+    def show_status(self, text, error=False):
+        self.status.setObjectName("error" if error else "muted")
+        self.status.setStyleSheet("")  # re-apply the style for the new object name
+        self.status.setText(text)
 
     def refresh(self):
-        props = self.send("get_prop", ["power", "bright", "ct"])
+        props = self.send("get_prop", ["power", "bright", "ct", "rgb", "color_mode"])
         if not props:
             return
-        self.on = props[0] == "on"
-        self.power_btn.config(text="Turn off" if self.on else "Turn on")
-        self.bright.set(int(props[1]))
-        self.ct.set(int(props[2]))
+        for slider, value in ((self.bright, props[1]), (self.ct, props[2])):
+            slider.blockSignals(True)  # showing the bulb's state must not send it back
+            slider.setValue(int(value))
+            slider.blockSignals(False)
+        rgb = int(props[3] or 0)
+        if props[4] == "1":
+            self.light = QColor((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255)
+            self.hue.blockSignals(True)
+            self.hue.setValue(max(self.light.hsvHue(), 0))
+            self.hue.blockSignals(False)
+        else:
+            self.light = ct_color(int(props[2]))
+        for slider in (self.bright, self.ct, self.hue):
+            slider.sliderMoved.emit(slider.value())  # update the value labels only
+        self.show_power(props[0] == "on")
+
+    def show_power(self, on):
+        self.on = on
+        fill, text = (self.light.name(), "#17181c") if on else ("#24262d", "#8b8f99")
+        self.power.setText("On" if on else "Off")
+        self.power.setStyleSheet(f"QPushButton {{ background: {fill}; color: {text}; border: 6px solid #2c2f37; border-radius: 66px; font-size: 22px; font-weight: 600; }}")
+        icon = QIcon(LOGO)
+        if not on:  # grey silhouette in the tray while the bulb is off
+            pm = icon.pixmap(64, 64)
+            painter = QPainter(pm)
+            painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+            painter.fillRect(pm.rect(), QColor("#8b8f99"))
+            painter.end()
+            icon = QIcon(pm)
+        self.tray.setIcon(icon)
+        self.tray.setToolTip(f"Mi Bulb: {'on' if on else 'off'}, {self.bright.value()}%")
 
     def toggle(self):
         if self.send("set_power", ["off" if self.on else "on", "smooth", 300]) is not None:
-            self.on = not self.on
-            self.power_btn.config(text="Turn off" if self.on else "Turn on")
+            self.show_power(not self.on)
+
+    def set_bright(self, v):
+        if self.send("set_bright", [v, "smooth", 300]) is not None:
+            self.show_power(self.on)  # refresh the tray tooltip
+
+    def set_ct(self, v):
+        if self.send("set_ct_abx", [v, "smooth", 300]) is not None:
+            self.light = ct_color(v)
+            self.show_power(self.on)
+
+    def set_rgb(self, rgb):
+        if self.send("set_rgb", [rgb, "smooth", 300]) is not None:
+            self.light = QColor((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255)
+            self.show_power(self.on)
+
+    def set_hue(self, v):
+        self.set_rgb(hue_rgb(v))
 
     def pick_color(self):
-        _, hex_color = colorchooser.askcolor(parent=self.root)
-        if hex_color:
-            self.send("set_rgb", [rgb_int(hex_color), "smooth", 300])
+        color = QColorDialog.getColor(self.light, self, "Bulb color")
+        if color.isValid():
+            self.set_rgb(color.rgb() & 0xFFFFFF)
+
+    def open_settings(self):
+        dlg = Settings(dict(self.cfg), self)
+        if dlg.exec() == QDialog.Accepted:
+            self.cfg = dlg.cfg
+            self.bulb = Device(self.cfg["ip"], self.cfg["token"], timeout=2)
+            self.refresh()
+
+    def to_tray(self):
+        return self.cfg["to_tray"] and self.tray.isVisible()
+
+    def toggle_window(self):
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            self.refresh()
+
+    def closeEvent(self, event):
+        if self.to_tray():
+            event.ignore()
+            self.hide()
+        else:
+            QApplication.quit()
+
+    def changeEvent(self, event):
+        if event.type() == event.Type.WindowStateChange and self.isMinimized() and self.to_tray():
+            QTimer.singleShot(0, self.hide)
+        super().changeEvent(event)
 
 
 def main():
-    root = tk.Tk()
-    root.withdraw()
-    cfg = load_config(root)
-    root.deiconify()
-    App(root, Device(cfg["ip"], cfg["token"], timeout=3))
-    root.mainloop()
+    app = QApplication(sys.argv)
+    app.setStyle(JumpStyle("Fusion"))
+    app.setStyleSheet(STYLE)
+    app.setWindowIcon(QIcon(LOGO))
+    app.setQuitOnLastWindowClosed(False)  # hiding to the tray must not quit; Main.closeEvent quits otherwise
+
+    cfg = load_config()
+    if not cfg["token"]:  # first run: settings page is the setup
+        dlg = Settings(cfg)
+        if dlg.exec() != QDialog.Accepted:
+            sys.exit("Setup cancelled.")
+        cfg = dlg.cfg
+
+    tray = QSystemTrayIcon(QIcon(LOGO))
+    win = Main(cfg, tray)
+    menu = QMenu()
+    menu.addAction("Show / hide", win.toggle_window)
+    menu.addAction("Turn on / off", win.toggle)
+    menu.addAction("Settings…", win.open_settings)
+    menu.addSeparator()
+    menu.addAction("Quit", app.quit)
+    tray.setContextMenu(menu)
+    tray.activated.connect(lambda reason: reason == QSystemTrayIcon.Trigger and win.toggle_window())
+    if QSystemTrayIcon.isSystemTrayAvailable():
+        tray.show()
+    if not (cfg["start_hidden"] and tray.isVisible()):
+        win.show()
+    QTimer.singleShot(0, win.refresh)  # read the bulb after the window and tray are up
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":
-    assert rgb_int("#ff8000") == 0xFF8000
+    assert hue_rgb(0) == 0xFF0000 and hue_rgb(120) == 0x00FF00
+    assert ct_color(1700).name() == "#ff8a2a" and ct_color(6500).name() == "#bcd4ff"
     main()
