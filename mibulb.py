@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, messagebox, simpledialog
 
@@ -61,8 +62,9 @@ def cloud_login(root):
     win.title("Log in with Mi Home")
     qr = tk.PhotoImage(data=png)
     tk.Label(win, image=qr).pack(padx=16, pady=(16, 8))
-    status = tk.Label(win, text="Open Mi Home on your phone, tap the scan icon\nand scan this code, then confirm the login.")
-    status.pack(padx=16, pady=(0, 16))
+    status = tk.Label(win, text="Scan this code with Mi Home or your phone camera\nand log in, or log in on this PC:")
+    status.pack(padx=16)
+    tk.Button(win, text="Open login page in browser", command=lambda: webbrowser.open(login.login_url)).pack(pady=(8, 16))
 
     def work():
         try:

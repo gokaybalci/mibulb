@@ -47,7 +47,7 @@ class QrLogin:
             "_dc": str(int(time.time() * 1000))})
         r.raise_for_status()
         data = _json(r.text)
-        self.poll_url, self.timeout = data["lp"], data["timeout"]
+        self.poll_url, self.timeout, self.login_url = data["lp"], data["timeout"], data["loginUrl"]
         img = self.session.get(data["qr"], timeout=15)
         img.raise_for_status()
         return img.content
