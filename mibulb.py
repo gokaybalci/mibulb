@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
 from miio_lite import HELLO, Device, parse_header
 from miqr import QrLogin
 
+VERSION = "2.6"  # a release is the tag v<VERSION>; see "Releasing" in the README
 CONFIG = Path.home() / ".config" / "mibulb.json"
 # PyInstaller unpacks bundled files under _MEIPASS; from source they sit next to this file.
 LOGO = str(Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "packaging" / "mibulb.svg")
@@ -263,7 +264,9 @@ class Settings(QDialog):
         form.addRow("Token", self.token)
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
-        for item in (bulb_title, form, find, app_title, self.to_tray, self.start_hidden, theme_form, buttons):
+        version = QLabel(f"Mi Bulb {VERSION}")
+        version.setStyleSheet(f"color: {tone('#8b8f99', cfg['theme'])};")
+        for item in (bulb_title, form, find, app_title, self.to_tray, self.start_hidden, theme_form, version, buttons):
             (layout.addLayout if isinstance(item, QFormLayout) else layout.addWidget)(item)
 
     def find(self):
@@ -587,6 +590,9 @@ class Main(QWidget):
 
 
 def main():
+    if "--version" in sys.argv:
+        print(f"Mi Bulb {VERSION}")
+        return
     app = QApplication(sys.argv)
     app.setStyle(JumpStyle("Fusion"))
     app.setWindowIcon(QIcon(LOGO))

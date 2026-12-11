@@ -1,0 +1,42 @@
+# Push a tag v<VERSION> (VERSION in mibulb.py) to test, build the AppImage and publish the release.
+# The release notes are that version's section of CHANGELOG.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # The oldest supported runner: the AppImage then runs on distros with an older glibc too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tag matches VERSION and has changelog notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "VERSION = \"$version\".*" mibulb.py || { echo "mibulb.py VERSION is not $version"; exit 1; }
+          awk -v v="## $version" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has no '## $version' section"; exit 1; }
+      - name: Qt libraries and appimagetool
+        run: |
+          sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool" | sha256sum -c
+          chmod +x appimagetool && sudo mv appimagetool /usr/local/bin/
+      - run: python -m venv .venv && .venv/bin/pip install -r requirements.txt pyinstaller
+      - run: .venv/bin/python -m unittest -v
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - run: ./build.sh
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"  # runners have no FUSE
+      - run: gh release create "$GITHUB_REF_NAME" dist/MiBulb-x86_64.AppImage --title "$GITHUB_REF_NAME" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
