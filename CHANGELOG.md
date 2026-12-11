@@ -2,6 +2,17 @@
 
 Each `## <version>` section becomes the notes of the GitHub release for tag `v<version>`.
 
+## 2.7.1
+Fixes:
+- A token with a typo (not 0-9 / a-f) is refused in Settings instead of being saved; one saved by 2.7 or older now opens the settings page instead of crashing at start.
+- Sunset and presets from the tray now work when the bulb was switched off from Mi Home.
+- Stopping a sunset no longer removes a sleep timer you set elsewhere (only the one Sunset set).
+- A fade across a daylight-saving change still ends at the End time.
+- "Dim every evening" tries again for a few minutes if the bulb doesn't answer at Start.
+- A config file that can't be read is reported instead of crashing, and is left untouched.
+- Errors from the bulb read "Bulb error", not "Bulb not reachable".
+- Release builds use exact package versions and pinned GitHub Actions.
+
 ## 2.7
 Sunset: a slow fade to a warm, dim light for winding down in the evening. In Settings → Sunset pick a Start and End time (default 18:00 to 21:00) and the light to end on (brightness and warmth, default 1% at 1700 K), and whether the bulb turns off at the end. Tick "Dim every evening" to have it start at Start each day while the app runs; it only fades a bulb that is on. The **Sunset** button (also in the tray menu) starts it right away: between Start and End it finishes at End, otherwise it takes 30 minutes. The bulb runs the fade itself, so it finishes even if you close the app. Press **Stop sunset**, or change the light in any way, to stop it.
 

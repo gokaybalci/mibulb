@@ -62,7 +62,7 @@ class AppTest(unittest.TestCase):
             self.addCleanup(p.stop)
         self.addCleanup(self.dir.cleanup)
         cfg = mibulb.load_config()
-        cfg.update(ip="192.0.2.1", token="t" * 32)
+        cfg.update(ip="192.0.2.1", token="ab" * 16)
         self.win = mibulb.Main(cfg, QSystemTrayIcon(QIcon(mibulb.LOGO)))
         self.bulb = self.win.bulb
         self.win.refresh()
@@ -111,6 +111,11 @@ class AppTest(unittest.TestCase):
         self.save_preset("Reading")
         mibulb.Settings(dict(self.win.cfg)).save()
         self.assertEqual([p["name"] for p in mibulb.load_config()["presets"]], ["Reading"])
+        dlg = mibulb.Settings({**self.win.cfg, "token": "O" * 32})  # a letter O for a zero: not hex
+        with mock.patch.object(mibulb.QMessageBox, "warning") as warned:
+            dlg.save()
+        warned.assert_called_once()
+        self.assertEqual(mibulb.load_config()["token"], "ab" * 16)
 
     def test_config_is_private_and_replaced_whole(self):
         mibulb.save_config({"token": "x"})
@@ -167,7 +172,7 @@ class AppTest(unittest.TestCase):
 
     def test_sunset_start_and_cancel(self):
         self.win.cfg.update(sunset_start="18:00", sunset_end="21:00", sunset_bright=5, sunset_ct=2000, sunset_off=True)
-        self.win.toggle()  # off: sunset turns it on first
+        self.bulb.state["power"] = "off"  # switched off from Mi Home; the app still thinks it's on
         self.bulb.sent.clear()
         with self.at(19, 30):
             self.win.sunset()
@@ -177,11 +182,11 @@ class AppTest(unittest.TestCase):
         self.win.set_bright(80)  # a manual change stops the fade first (the bulb itself would keep fading)
         self.assertEqual(self.bulb.sent[3:], [("stop_cf", None), ("cron_del", 0), ("set_bright", 80)])
         self.assertEqual((self.win.sunset_button.text(), self.win.sunset_action.text()), ("Sunset", "Sunset"))
-        self.win.cfg["sunset_off"] = False  # stays on: no off timer
+        self.win.cfg["sunset_off"] = False  # stays on: no off timer, and one set elsewhere is left alone
         self.bulb.sent.clear()
         self.win.sunset()
-        self.assertNotIn(("cron_add", 0), self.bulb.sent)
         self.win.sunset()  # the button again: Stop
+        self.assertEqual([c for c, _ in self.bulb.sent], ["set_power", "start_cf", "stop_cf", "get_prop"])
         self.assertEqual(self.bulb.state["flowing"], "0")
         self.assertEqual(self.win.sunset_button.text(), "Sunset")
 
@@ -190,6 +195,29 @@ class AppTest(unittest.TestCase):
         for (hh, mm), minutes in (((23, 0), 120), ((0, 30), 30), ((0, 59), 1), ((1, 0), 30), ((12, 0), 30)):
             with self.at(hh, mm):
                 self.assertEqual(self.win.fade_minutes(), minutes, (hh, mm))
+
+    def test_fade_is_real_minutes_across_daylight_saving(self):
+        os.environ["TZ"] = "Europe/Berlin"
+        time.tzset()
+        self.addCleanup(time.tzset)
+        self.addCleanup(os.environ.pop, "TZ")
+
+        class Clock(dt.datetime):  # 2026-03-29 02:00 the clocks jump to 03:00
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 3, 28, 23, 0)
+        self.win.cfg.update(sunset_start="23:00", sunset_end="04:00")
+        with mock.patch.object(mibulb.dt, "datetime", Clock):
+            self.assertEqual(self.win.fade_minutes(), 240)  # 5 hours on the clock, 4 real ones
+
+    def test_daily_start_retries_a_silent_bulb(self):
+        self.win.cfg.update(sunset_daily=True, sunset_start="18:00")
+        with self.at(18, 0), mock.patch.object(self.win, "send", return_value=None):
+            self.win.auto_sunset()
+        self.assertIsNone(self.win.auto_day)
+        with self.at(18, 1):
+            self.win.auto_sunset()
+        self.assertEqual(self.bulb.state["flowing"], "1")
 
     def test_daily_start_fades_only_a_lit_bulb_once(self):
         self.win.cfg.update(sunset_daily=True, sunset_start="18:00", sunset_end="21:00")

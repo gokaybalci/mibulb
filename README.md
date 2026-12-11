@@ -47,7 +47,7 @@ Tests (no bulb, display or network needed):
 
 Needs [appimagetool](https://github.com/AppImage/appimagetool) on your `PATH`:
 
-    .venv/bin/pip install pyinstaller
+    .venv/bin/pip install pyinstaller==6.22.3
     ./build.sh
 
 ## Releasing

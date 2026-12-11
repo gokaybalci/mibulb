@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
 from miio_lite import HELLO, Device, parse_header
 from miqr import QrLogin
 
-VERSION = "2.7"  # a release is the tag v<VERSION>; see "Releasing" in the README
+VERSION = "2.7.1"  # a release is the tag v<VERSION>; see "Releasing" in the README
 CONFIG = Path.home() / ".config" / "mibulb.json"
 # PyInstaller unpacks bundled files under _MEIPASS; from source they sit next to this file.
 LOGO = str(Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "packaging" / "mibulb.svg")
@@ -103,6 +103,10 @@ def rgb_color(rgb):
 def hue_rgb(hue):
     r, g, b = colorsys.hsv_to_rgb(hue / 360, 1, 1)
     return (round(r * 255) << 16) | (round(g * 255) << 8) | round(b * 255)
+
+
+def good_token(token):
+    return bool(re.fullmatch("[0-9a-fA-F]{32}", token))
 
 
 def day_minutes(hhmm):
@@ -309,7 +313,7 @@ class Settings(QDialog):
 
     def save(self):
         ip, token = self.ip.text().strip(), self.token.text().strip()
-        if not ip or len(token) != 32:
+        if not ip or not good_token(token):
             QMessageBox.warning(self, "Settings", "Enter the bulb's IP and its 32-character token, or use Find bulb.")
             return
         if self.start.time() == self.end.time():
@@ -423,7 +427,7 @@ class Main(QWidget):
                 return None
             return self.send(cmd, params)
         except Exception as e:
-            self.show_status(f"Bulb not reachable: {e}", error=True)
+            self.show_status(f"Bulb error: {e}", error=True)
             return None
         self.searched = False
         self.show_status("")
@@ -490,14 +494,19 @@ class Main(QWidget):
         now = dt.datetime.now()
         start, end = day_minutes(self.cfg["sunset_start"]), day_minutes(self.cfg["sunset_end"])
         left = (end - now.hour * 60 - now.minute) % 1440
-        return left if 0 < left <= (end - start) % 1440 else 30
+        if not 0 < left <= (end - start) % 1440:
+            return 30
+        # Wall-clock minutes, then real time: a fade across a daylight-saving change is an hour shorter or longer.
+        at_end = (now + dt.timedelta(minutes=left)).replace(second=0, microsecond=0)
+        return max(1, round((at_end.astimezone() - now.astimezone()).total_seconds() / 60))
 
     def sunset(self):
         """Fade to the end light by End. The bulb runs the fade (and the off timer) itself, so they finish even if the app is closed."""
         if self.fading:
             self.stop_sunset()
             return self.refresh()
-        if not self.on and self.send("set_power", ["on", "smooth", 300]) is None:
+        # Always: self.on can be stale (bulb switched off from Mi Home), and an off bulb ignores the fade (seen live).
+        if self.send("set_power", ["on", "smooth", 300]) is None:
             return
         cfg, minutes = self.cfg, self.fade_minutes()
         # start_cf: run once and stay at the end (action 1); one step in white mode (2) to the end warmth and brightness.
@@ -511,15 +520,18 @@ class Main(QWidget):
     def stop_sunset(self):
         self.show_fading(False)
         self.send("stop_cf", [])
-        self.send("cron_del", [0, 0])
+        if self.cfg["sunset_off"]:  # the bulb has one sleep timer; leave one set elsewhere alone
+            self.send("cron_del", [0, 0])
 
     def auto_sunset(self):
         now = dt.datetime.now()
         # A 5 minute window, as the minute timer can skip the exact minute.
         if not self.cfg["sunset_daily"] or self.auto_day == now.date() or (now.hour * 60 + now.minute - day_minutes(self.cfg["sunset_start"])) % 1440 >= 5:
             return
-        self.auto_day = now.date()
         props = self.send("get_prop", ["power", "flowing"])
+        if props is None:
+            return  # not answering: try again next minute, within the window
+        self.auto_day = now.date()
         if props == ["on", "0"]:  # an off bulb stays off rather than lighting up just to fade out
             self.on = True
             self.sunset()
@@ -628,8 +640,8 @@ class Main(QWidget):
             self.show_presets()
 
     def apply_preset(self, p):
-        if not self.on and self.send("set_power", ["on", "smooth", 300]) is None:
-            return  # the bulb ignores colour changes while off
+        if self.send("set_power", ["on", "smooth", 300]) is None:
+            return  # always: the bulb ignores colour changes while off, and self.on can be stale
         self.on = True
         if p["mode"] == "rgb":
             self.set_rgb(p["rgb"])
@@ -686,9 +698,13 @@ def main():
         QMessageBox.information(None, "Mi Bulb", "Mi Bulb is already running. Open it from the system tray.")
         return
 
-    cfg = load_config()
+    try:
+        cfg = load_config()
+    except ValueError as e:  # a hand-edited file; overwriting it would lose the token and presets
+        QMessageBox.critical(None, "Mi Bulb", f"Could not read {CONFIG}:\n{e}\n\nFix or delete the file, then start Mi Bulb again.")
+        return
     apply_theme(cfg["theme"])
-    if not cfg["token"]:  # first run: settings page is the setup
+    if not good_token(cfg["token"]):  # first run, or a bad token saved by 2.7 or older: settings page is the setup
         dlg = Settings(cfg)
         if dlg.exec() != QDialog.Accepted:
             sys.exit("Setup cancelled.")

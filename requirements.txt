@@ -1,4 +1,4 @@
 PySide6-Essentials==6.12.1
-# ARC4 moved to cryptography.hazmat.decrepit in 43
-cryptography>=43
-requests
+# Exact versions: the release AppImage bundles these, so a new upload never lands in it unreviewed. ARC4 is in cryptography.hazmat.decrepit from 43 on.
+cryptography==51.0.1
+requests==2.34.2
