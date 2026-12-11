@@ -151,6 +151,21 @@ def discover(seconds=6):
     return found
 
 
+def wait_for(widget, fn):
+    """Runs fn on a thread while the window keeps painting (a LAN scan takes 6 s); returns its result."""
+    result = {}
+    work = threading.Thread(target=lambda: result.update(value=fn()), daemon=True)
+    work.start()
+    widget.setEnabled(False)
+    QApplication.setOverrideCursor(Qt.WaitCursor)
+    while work.is_alive():
+        QApplication.processEvents()
+        time.sleep(0.05)
+    QApplication.restoreOverrideCursor()
+    widget.setEnabled(True)
+    return result.get("value")
+
+
 def pick_bulb(devices, parent):
     """Pick a light from the cloud device list; returns its dict or None."""
     lights = [d for d in devices if d.get("model", "").startswith("yeelink.light")] or devices
@@ -257,17 +272,7 @@ class Settings(QDialog):
             return
         ip, did = bulb.get("localip") or "", str(bulb.get("did", ""))
         if not ip:  # the cloud can have the token but no local IP: look for the device id on the LAN
-            result = {}
-            scan = threading.Thread(target=lambda: result.update(nearby=discover()), daemon=True)
-            scan.start()
-            self.setEnabled(False)
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            while scan.is_alive():  # keep the window painting during the 6 s scan
-                QApplication.processEvents()
-                time.sleep(0.05)
-            QApplication.restoreOverrideCursor()
-            self.setEnabled(True)
-            nearby = result["nearby"]
+            nearby = wait_for(self, discover)
             print(f"setup: LAN scan found {nearby}, looking for did={did!r}", file=sys.stderr)
             ip = nearby.get(did, "")
         if not ip:
@@ -291,6 +296,7 @@ class Main(QWidget):
         super().__init__()
         self.cfg, self.tray, self.on, self.light, self.mode = cfg, tray, False, QColor("#fff1dc"), "ct"
         self.bulb = Device(cfg["ip"], cfg["token"], timeout=2)
+        self.searched = False  # one LAN search per outage, so an unplugged bulb doesn't cost 6 s on every click
         self.setWindowTitle("Mi Bulb")
         self.setFixedWidth(360)
 
@@ -369,10 +375,40 @@ class Main(QWidget):
         # shortcut: calls block the window for up to ~4 s (2 s timeout, 1 retry) if the bulb is offline; move to a thread if that annoys.
         try:
             result = self.bulb.send(cmd, params, retry_count=1)
-            self.show_status("")
-            return result
+        except OSError as e:  # timed out: the router may have given the bulb a new IP
+            if self.searched or not self.find_new_ip():
+                self.searched = True
+                self.show_status(f"Bulb not reachable: {e}", error=True)
+                return None
+            return self.send(cmd, params)
         except Exception as e:
             self.show_status(f"Bulb not reachable: {e}", error=True)
+            return None
+        self.searched = False
+        self.show_status("")
+        return result
+
+    def find_new_ip(self):
+        """Looks for the bulb on the LAN: only the bulb itself answers its own token. Saves and switches to its IP."""
+        self.searched = True
+        self.show_status("Bulb not answering, searching the network…")
+        def search():
+            tried = {self.cfg["ip"]}
+            for _ in range(3):  # the bulb often misses the first scan after a failed call (seen live)
+                for ip in set(discover().values()) - tried:
+                    tried.add(ip)
+                    try:
+                        Device(ip, self.cfg["token"], timeout=2).send("get_prop", ["power"])
+                        return ip
+                    except Exception:
+                        pass
+        ip = wait_for(self, search)
+        if not ip:
+            return False
+        self.cfg["ip"] = ip
+        save_config(self.cfg)
+        self.bulb = Device(ip, self.cfg["token"], timeout=2)
+        return True
 
     def show_status(self, text, error=False):
         self.status.setStyleSheet(f"color: {'#ff6b6b' if error else tone('#8b8f99', self.cfg['theme'])};")
@@ -522,6 +558,7 @@ class Main(QWidget):
             apply_theme(self.cfg["theme"])
             self.show_power(self.on)
             self.bulb = Device(self.cfg["ip"], self.cfg["token"], timeout=2)
+            self.searched = False
             self.refresh()
 
     def to_tray(self):

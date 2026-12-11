@@ -130,6 +130,27 @@ class AppTest(unittest.TestCase):
         self.win.show_power(False)
         self.assertIn(mibulb.LIGHT["#24262d"], self.win.power.styleSheet())
 
+    def test_moved_bulb_is_found_and_saved(self):
+        class Moved(FakeBulb):  # answers only at its new IP, like a bulb the router renumbered
+            def __init__(self, ip, *args, **kwargs):
+                super().__init__()
+                self.ip = ip
+
+            def send(self, cmd, params, retry_count=None):
+                if self.ip != "192.0.2.9":
+                    raise TimeoutError("timed out")
+                return super().send(cmd, params, retry_count)
+        with mock.patch.object(mibulb, "Device", Moved), \
+                mock.patch.object(mibulb, "discover", return_value={"1": "192.0.2.5", "2": "192.0.2.9"}) as scan:
+            self.win.bulb = Moved("192.0.2.1")
+            self.assertIsNotNone(self.win.send("set_power", ["on"]))
+            self.assertEqual((self.win.bulb.ip, mibulb.load_config()["ip"]), ("192.0.2.9", "192.0.2.9"))
+            scan.return_value = {}
+            self.win.bulb = Moved("192.0.2.1")
+            self.assertIsNone(self.win.send("set_power", ["on"]))  # unplugged: one search, then a red line
+            self.assertIsNone(self.win.send("set_power", ["on"]))  # and no second 6 s scan
+            self.assertEqual(scan.call_count, 4)  # 1 to find it, then 3 tries while unplugged
+
     def test_error_line_is_red(self):
         self.win.show_status("Bulb not reachable", error=True)
         self.assertIn("#ff6b6b", self.win.status.styleSheet())
