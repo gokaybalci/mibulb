@@ -2,6 +2,9 @@
 
 Each `## <version>` section becomes the notes of the GitHub release for tag `v<version>`.
 
+## 2.7
+Sunset: a slow fade to a warm, dim light for winding down in the evening. In Settings → Sunset pick a Start and End time (default 18:00 to 21:00) and the light to end on (brightness and warmth, default 1% at 1700 K), and whether the bulb turns off at the end. Tick "Dim every evening" to have it start at Start each day while the app runs; it only fades a bulb that is on. The **Sunset** button (also in the tray menu) starts it right away: between Start and End it finishes at End, otherwise it takes 30 minutes. The bulb runs the fade itself, so it finishes even if you close the app. Press **Stop sunset**, or change the light in any way, to stop it.
+
 ## 2.6
 The version shows in Settings and with `mibulb --version`. Releases are now built and published by GitHub Actions from a version tag, with notes from this changelog.
 

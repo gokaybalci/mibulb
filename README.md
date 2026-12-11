@@ -9,6 +9,7 @@ A small Linux desktop app with a system tray icon for Xiaomi Mi / Yeelight Wi-Fi
 - Power, brightness, white temperature and color sliders that show their color scale (click anywhere on a scale to jump there)
 - Presets for one-click switching, also in the tray menu (right-click a preset to delete it)
 - Minimize and close to the system tray; the tray icon turns grey when the bulb is off
+- Sunset: a slow fade to a warm, dim light between a Start and End time you set (e.g. 18:00 to 21:00), every evening or with one click; the end brightness, warmth and turning off at the end are up to you (Settings → Sunset). The bulb runs the fade itself, so it finishes even if the app is closed; any change you make stops it
 - Dark and light theme (Settings → Theme)
 - Finds your bulb by logging in to your Mi account with a QR code — no password typed into the app
 - Finds the bulb again on its own when your router gives it a new IP
@@ -30,7 +31,7 @@ To update, download the new AppImage and replace the old file; your settings and
 
 - The Mi account is used only during setup, to read your device list. The app never sees your password and does not store the login.
 - After setup, the bulb is controlled directly on your home network; nothing goes through Xiaomi's servers.
-- The bulb's IP, token and your presets are stored in `~/.config/mibulb.json`, readable only by your user. Anyone with the token can control the bulb, so don't share that file.
+- The bulb's IP, token, and your presets are stored in `~/.config/mibulb.json`, readable only by your user. Anyone with the token can control the bulb, so don't share that file.
 
 ## Run from source
 

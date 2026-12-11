@@ -1,5 +1,6 @@
 """Run: .venv/bin/python -m unittest -v   (no bulb, display or network needed)."""
 import base64
+import datetime as dt
 import hashlib
 import os
 import stat
@@ -27,14 +28,14 @@ class FakeBulb:
     """Answers like a Yeelight bulb and records every command."""
 
     def __init__(self, *args, **kwargs):
-        self.sent = []
-        self.state = {"power": "on", "bright": "62", "ct": "2700", "rgb": "0", "mode": "2", "hue": "0", "sat": "0"}
+        self.sent, self.flows = [], []
+        self.state = {"power": "on", "bright": "62", "ct": "2700", "rgb": "0", "mode": "2", "hue": "0", "sat": "0", "flowing": "0"}
 
     def send(self, cmd, params, retry_count=None):
-        self.sent.append((cmd, params[0]))
+        self.sent.append((cmd, params[0] if params else None))
         if cmd == "get_prop":
-            s = self.state
-            return [s["power"], s["bright"], s["ct"], s["rgb"], s["mode"], s["hue"], s["sat"]]
+            names = {"color_mode": "mode"}
+            return [self.state[names.get(p, p)] for p in params]
         if cmd == "set_power":
             self.state["power"] = params[0]
         elif cmd == "set_rgb":
@@ -43,6 +44,11 @@ class FakeBulb:
             self.state.update(mode="2", ct=str(params[0]))
         elif cmd == "set_bright":
             self.state["bright"] = str(params[0])
+        elif cmd == "start_cf":
+            self.state["flowing"] = "1"
+            self.flows.append(params[2])
+        elif cmd == "stop_cf":
+            self.state["flowing"] = "0"
         return ["ok"]
 
 
@@ -150,6 +156,57 @@ class AppTest(unittest.TestCase):
             self.assertIsNone(self.win.send("set_power", ["on"]))  # unplugged: one search, then a red line
             self.assertIsNone(self.win.send("set_power", ["on"]))  # and no second 6 s scan
             self.assertEqual(scan.call_count, 4)  # 1 to find it, then 3 tries while unplugged
+
+    def at(self, hh, mm):
+        """Runs the app as if the clock showed hh:mm today."""
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.combine(dt.date.today(), dt.time(hh, mm))
+        return mock.patch.object(mibulb.dt, "datetime", Clock)
+
+    def test_sunset_start_and_cancel(self):
+        self.win.cfg.update(sunset_start="18:00", sunset_end="21:00", sunset_bright=5, sunset_ct=2000, sunset_off=True)
+        self.win.toggle()  # off: sunset turns it on first
+        self.bulb.sent.clear()
+        with self.at(19, 30):
+            self.win.sunset()
+        self.assertEqual(self.bulb.sent, [("set_power", "on"), ("start_cf", 1), ("cron_add", 0)])
+        self.assertEqual(self.bulb.flows[-1], "5400000,2,2000,5")  # 90 min to 21:00
+        self.assertEqual(self.win.sunset_button.text(), "Stop sunset")
+        self.win.set_bright(80)  # a manual change stops the fade first (the bulb itself would keep fading)
+        self.assertEqual(self.bulb.sent[3:], [("stop_cf", None), ("cron_del", 0), ("set_bright", 80)])
+        self.assertEqual((self.win.sunset_button.text(), self.win.sunset_action.text()), ("Sunset", "Sunset"))
+        self.win.cfg["sunset_off"] = False  # stays on: no off timer
+        self.bulb.sent.clear()
+        self.win.sunset()
+        self.assertNotIn(("cron_add", 0), self.bulb.sent)
+        self.win.sunset()  # the button again: Stop
+        self.assertEqual(self.bulb.state["flowing"], "0")
+        self.assertEqual(self.win.sunset_button.text(), "Sunset")
+
+    def test_fade_ends_at_end_time(self):
+        self.win.cfg.update(sunset_start="23:00", sunset_end="01:00")  # across midnight
+        for (hh, mm), minutes in (((23, 0), 120), ((0, 30), 30), ((0, 59), 1), ((1, 0), 30), ((12, 0), 30)):
+            with self.at(hh, mm):
+                self.assertEqual(self.win.fade_minutes(), minutes, (hh, mm))
+
+    def test_daily_start_fades_only_a_lit_bulb_once(self):
+        self.win.cfg.update(sunset_daily=True, sunset_start="18:00", sunset_end="21:00")
+        with self.at(17, 59):
+            self.win.auto_sunset()
+        self.assertEqual(self.win.auto_day, None)
+        self.bulb.state["power"] = "off"
+        with self.at(18, 1):
+            self.win.auto_sunset()
+            self.assertEqual(self.bulb.state["flowing"], "0")
+            self.win.auto_day = None
+            self.bulb.state["power"] = "on"
+            self.win.auto_sunset()
+            self.assertEqual((self.bulb.state["flowing"], self.bulb.flows[-1]), ("1", "10740000,2,1700,1"))  # 179 min
+            self.bulb.sent.clear()
+            self.win.auto_sunset()  # same day: nothing
+            self.assertEqual(self.bulb.sent, [])
 
     def test_error_line_is_red(self):
         self.win.show_status("Bulb not reachable", error=True)

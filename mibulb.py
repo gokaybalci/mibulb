@@ -1,5 +1,6 @@
 """Desktop app for a Mi / Yeelight Wi-Fi bulb over the local miIO protocol."""
 import colorsys
+import datetime as dt
 import fcntl
 import json
 import os
@@ -11,20 +12,23 @@ import time
 import webbrowser
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTime, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProxyStyle,
-                               QPushButton, QSlider, QStyle, QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QPushButton, QSlider, QSpinBox, QStyle, QSystemTrayIcon, QTimeEdit, QVBoxLayout,
+                               QWidget)
 
 from miio_lite import HELLO, Device, parse_header
 from miqr import QrLogin
 
-VERSION = "2.6"  # a release is the tag v<VERSION>; see "Releasing" in the README
+VERSION = "2.7"  # a release is the tag v<VERSION>; see "Releasing" in the README
 CONFIG = Path.home() / ".config" / "mibulb.json"
 # PyInstaller unpacks bundled files under _MEIPASS; from source they sit next to this file.
 LOGO = str(Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "packaging" / "mibulb.svg")
-DEFAULTS = {"ip": "", "token": "", "to_tray": True, "start_hidden": False, "theme": "dark", "presets": []}
+DEFAULTS = {"ip": "", "token": "", "to_tray": True, "start_hidden": False, "theme": "dark", "presets": [],
+            "sunset_daily": False, "sunset_start": "18:00", "sunset_end": "21:00", "sunset_bright": 1, "sunset_ct": 1700,
+            "sunset_off": False}
 
 # Rough colour of white light per kelvin, only for drawing the UI.
 CT_STOPS = [(1700, (255, 138, 42)), (4000, (255, 241, 220)), (6500, (188, 212, 255))]
@@ -99,6 +103,11 @@ def rgb_color(rgb):
 def hue_rgb(hue):
     r, g, b = colorsys.hsv_to_rgb(hue / 360, 1, 1)
     return (round(r * 255) << 16) | (round(g * 255) << 8) | round(b * 255)
+
+
+def day_minutes(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
 
 
 def load_config():
@@ -251,6 +260,16 @@ class Settings(QDialog):
         self.theme.setCurrentIndex(self.theme.findData(cfg["theme"]))
         theme_form = QFormLayout()
         theme_form.addRow("Theme", self.theme)
+        self.daily = QCheckBox("Dim every evening (while the app runs)", checked=cfg["sunset_daily"])
+        self.start, self.end = (QTimeEdit(QTime.fromString(cfg[k], "HH:mm"), displayFormat="HH:mm") for k in ("sunset_start", "sunset_end"))
+        self.end_bright = QSpinBox(minimum=1, maximum=100, value=cfg["sunset_bright"], suffix=" %")
+        self.end_ct = QSpinBox(minimum=1700, maximum=6500, singleStep=100, value=cfg["sunset_ct"], suffix=" K")
+        self.off = QCheckBox("Turn off at the end", checked=cfg["sunset_off"])
+        sunset_form = QFormLayout()
+        sunset_form.addRow("Start", self.start)
+        sunset_form.addRow("End", self.end)
+        sunset_form.addRow("End brightness", self.end_bright)
+        sunset_form.addRow("End warmth", self.end_ct)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
@@ -259,6 +278,10 @@ class Settings(QDialog):
         bulb_title.setObjectName("title")
         app_title = QLabel("App")
         app_title.setObjectName("title")
+        sunset_title = QLabel("Sunset")
+        sunset_title.setObjectName("title")
+        sunset_hint = QLabel("A slow fade from Start to End, to the light below.")
+        sunset_hint.setObjectName("muted")
         form = QFormLayout()
         form.addRow("IP address", self.ip)
         form.addRow("Token", self.token)
@@ -266,7 +289,8 @@ class Settings(QDialog):
         layout.setSpacing(12)
         version = QLabel(f"Mi Bulb {VERSION}")
         version.setStyleSheet(f"color: {tone('#8b8f99', cfg['theme'])};")
-        for item in (bulb_title, form, find, app_title, self.to_tray, self.start_hidden, theme_form, version, buttons):
+        for item in (bulb_title, form, find, sunset_title, sunset_hint, self.daily, sunset_form, self.off, app_title, self.to_tray, self.start_hidden,
+                     theme_form, version, buttons):
             (layout.addLayout if isinstance(item, QFormLayout) else layout.addWidget)(item)
 
     def find(self):
@@ -288,8 +312,13 @@ class Settings(QDialog):
         if not ip or len(token) != 32:
             QMessageBox.warning(self, "Settings", "Enter the bulb's IP and its 32-character token, or use Find bulb.")
             return
+        if self.start.time() == self.end.time():
+            QMessageBox.warning(self, "Settings", "Sunset Start and End must be different times.")
+            return
         self.cfg = {**self.cfg, "ip": ip, "token": token, "to_tray": self.to_tray.isChecked(), "start_hidden": self.start_hidden.isChecked(),
-                    "theme": self.theme.currentData()}
+                    "theme": self.theme.currentData(), "sunset_daily": self.daily.isChecked(),
+                    "sunset_start": self.start.time().toString("HH:mm"), "sunset_end": self.end.time().toString("HH:mm"),
+                    "sunset_bright": self.end_bright.value(), "sunset_ct": self.end_ct.value(), "sunset_off": self.off.isChecked()}
         save_config(self.cfg)
         self.accept()
 
@@ -300,6 +329,7 @@ class Main(QWidget):
         self.cfg, self.tray, self.on, self.light, self.mode = cfg, tray, False, QColor("#fff1dc"), "ct"
         self.bulb = Device(cfg["ip"], cfg["token"], timeout=2)
         self.searched = False  # one LAN search per outage, so an unplugged bulb doesn't cost 6 s on every click
+        self.fading, self.auto_day = False, None
         self.setWindowTitle("Mi Bulb")
         self.setFixedWidth(360)
 
@@ -323,6 +353,8 @@ class Main(QWidget):
         custom.clicked.connect(self.pick_color)
         save = QPushButton("Save current…")
         save.clicked.connect(self.save_preset)
+        self.sunset_button = QPushButton("Sunset")
+        self.sunset_button.clicked.connect(self.sunset)
         buttons = QHBoxLayout()
         buttons.addWidget(custom)
         buttons.addWidget(save)
@@ -345,8 +377,12 @@ class Main(QWidget):
         layout.addLayout(self.presets)
         layout.addSpacing(6)
         layout.addLayout(buttons)
+        layout.addWidget(self.sunset_button)
         layout.addWidget(self.status)
         self.show_presets()
+        clock = QTimer(self, interval=60_000)
+        clock.timeout.connect(self.auto_sunset)
+        clock.start()
 
     def add_slider(self, layout, name, lo, hi, scale, left, right, fmt, apply):
         value = QLabel()
@@ -375,6 +411,8 @@ class Main(QWidget):
         return slider
 
     def send(self, cmd, params):
+        if self.fading and cmd not in ("get_prop", "start_cf", "cron_add"):
+            self.stop_sunset()  # the bulb keeps a flow running through set_bright (seen live), so stop it before any change
         # shortcut: calls block the window for up to ~4 s (2 s timeout, 1 retry) if the bulb is offline; move to a thread if that annoys.
         try:
             result = self.bulb.send(cmd, params, retry_count=1)
@@ -418,7 +456,7 @@ class Main(QWidget):
         self.status.setText(text)
 
     def refresh(self):
-        props = self.send("get_prop", ["power", "bright", "ct", "rgb", "color_mode", "hue", "sat"])
+        props = self.send("get_prop", ["power", "bright", "ct", "rgb", "color_mode", "hue", "sat", "flowing"])
         if not props:
             return
         for slider, value in ((self.bright, props[1]), (self.ct, props[2])):
@@ -440,6 +478,51 @@ class Main(QWidget):
         for slider in (self.bright, self.ct, self.hue):
             slider.sliderMoved.emit(slider.value())  # update the value labels only
         self.show_power(props[0] == "on")
+        self.show_fading(props[7] == "1")  # also a sunset started before the app was
+
+    def show_fading(self, on):
+        self.fading = on
+        self.sunset_button.setText("Stop sunset" if on else "Sunset")
+        self.sunset_action.setText(self.sunset_button.text())
+
+    def fade_minutes(self):
+        """Minutes left until End while between Start and End (the window may cross midnight); outside it, 30."""
+        now = dt.datetime.now()
+        start, end = day_minutes(self.cfg["sunset_start"]), day_minutes(self.cfg["sunset_end"])
+        left = (end - now.hour * 60 - now.minute) % 1440
+        return left if 0 < left <= (end - start) % 1440 else 30
+
+    def sunset(self):
+        """Fade to the end light by End. The bulb runs the fade (and the off timer) itself, so they finish even if the app is closed."""
+        if self.fading:
+            self.stop_sunset()
+            return self.refresh()
+        if not self.on and self.send("set_power", ["on", "smooth", 300]) is None:
+            return
+        cfg, minutes = self.cfg, self.fade_minutes()
+        # start_cf: run once and stay at the end (action 1); one step in white mode (2) to the end warmth and brightness.
+        # The off is the bulb's sleep timer, not flow action 2: stop_cf would run that action and turn the bulb off on cancel (seen live).
+        flow = f"{minutes * 60_000},2,{cfg['sunset_ct']},{cfg['sunset_bright']}"
+        if self.send("start_cf", [1, 1, flow]) is not None and (not cfg["sunset_off"] or self.send("cron_add", [0, minutes]) is not None):
+            self.on = True
+            self.show_fading(True)
+            QTimer.singleShot(minutes * 60_000 + 5000, self.refresh)  # show the end state when it's done
+
+    def stop_sunset(self):
+        self.show_fading(False)
+        self.send("stop_cf", [])
+        self.send("cron_del", [0, 0])
+
+    def auto_sunset(self):
+        now = dt.datetime.now()
+        # A 5 minute window, as the minute timer can skip the exact minute.
+        if not self.cfg["sunset_daily"] or self.auto_day == now.date() or (now.hour * 60 + now.minute - day_minutes(self.cfg["sunset_start"])) % 1440 >= 5:
+            return
+        self.auto_day = now.date()
+        props = self.send("get_prop", ["power", "flowing"])
+        if props == ["on", "0"]:  # an off bulb stays off rather than lighting up just to fade out
+            self.on = True
+            self.sunset()
 
     def show_power(self, on):
         self.on = on
@@ -511,6 +594,7 @@ class Main(QWidget):
             menu.addSeparator()
         menu.addAction("Show / hide", self.toggle_window)
         menu.addAction("Turn on / off", self.toggle)
+        self.sunset_action = menu.addAction(self.sunset_button.text(), self.sunset)
         menu.addAction("Settings…", self.open_settings)
         menu.addSeparator()
         menu.addAction("Quit", QApplication.quit)
